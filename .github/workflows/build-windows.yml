@@ -3,10 +3,17 @@ name: Build Windows
 on:
   push:
     branches: [main]
+    tags: ["atendente-*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (vazio = atualiza a release 'latest')"
+        required: false
+        type: string
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-windows-${{ github.ref }}
@@ -17,7 +24,7 @@ env:
 
 jobs:
   build-windows:
-    name: Build Windows x64 (zapfast.exe)
+    name: Build Windows x64 (MSI + Portable)
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -31,13 +38,103 @@ jobs:
           cache-generation: windows-release-v1
       - name: Build release binary
         run: mbx build --locked --release --target x86_64-pc-windows-msvc
-      - name: Upload zapfast.exe
+
+      - name: Package MSI installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $numeric = $version.Split("-")[0]
+          $baseName = "zapfast-v$version-x86_64-pc-windows-msvc"
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+          # 1. Portable ZIP
+          $portableDir = "dist\$baseName-portable"
+          New-Item -ItemType Directory -Force $portableDir | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\zapfast-portable.txt $portableDir
+          $zipPath = "dist\$baseName-portable.zip"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -Force
+          Remove-Item -Recurse -Force $portableDir
+
+          # 2. Windows Installer (.msi) via WiX 5
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:Path += ";$env:USERPROFILE\.dotnet\tools"
+          wix extension add --global WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $msiPayload = (New-Item -ItemType Directory -Force "dist\msi-payload").FullName
+          Copy-Item "target\x86_64-pc-windows-msvc\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\windows\zapfast-installer.txt $msiPayload
+          $msiPath = "dist\$baseName.msi"
+          wix build packaging\windows\zapfast.wxs `
+            -arch x64 `
+            -ext WixToolset.Util.wixext `
+            -d "Version=$numeric" `
+            -d "SourceDir=$msiPayload" `
+            -pdbtype none `
+            -o $msiPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force $msiPayload
+
+          "MSI_PATH=$msiPath" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "ZIP_PATH=$zipPath" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-ChildItem dist\
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
           name: zapfast-windows-x64
           path: |
-            target/x86_64-pc-windows-msvc/release/zapfast.exe
-            README.md
-            LICENSE
-            THIRD-PARTY-NOTICES.md
+            dist/*.msi
+            dist/*.zip
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
+          } elseif ($env:REF_TYPE -eq "tag") {
+            $env:REF_NAME
+          } else {
+            "latest"
+          }
+
+          $title = if ($tag -eq "latest") { "ZapFast Atendente (Windows)" } else { "ZapFast $tag" }
+          $notes = @(
+            "Build Windows x64 com a função de **Assinatura de atendente** (`*Nome:*` na primeira linha)."
+            ""
+            "### Downloads"
+            "- **Instalador (`.msi`):** instala no Windows com atalho no Menu Iniciar e opção de desinstalar em Aplicativos Instalados (não pede senha de administrador)."
+            "- **Portátil (`.zip`):** extraia e abra o `zapfast.exe` direto, sem instalar."
+          ) -join "`n"
+
+          if ($tag -eq "latest") {
+            git tag -f $tag $env:COMMIT_SHA
+            git push -f origin "refs/tags/$tag"
+          }
+
+          $prevErrorAction = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevErrorAction
+
+          if ($exists) {
+            gh release edit $tag --title $title --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release upload $tag $env:MSI_PATH $env:ZIP_PATH --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $env:MSI_PATH $env:ZIP_PATH --title $title --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
