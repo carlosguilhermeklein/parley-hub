@@ -1,0 +1,44 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (zapfast.exe)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: rustup target add x86_64-pc-windows-msvc
+      - name: Run attendant and composer tests
+        run: |
+          cargo test --locked --lib attendant
+          cargo test --locked --lib composer
+      - name: Build release binary
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Upload zapfast.exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: zapfast-windows-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/zapfast.exe
+            README.md
+            LICENSE
+            THIRD-PARTY-NOTICES.md
+          if-no-files-found: error

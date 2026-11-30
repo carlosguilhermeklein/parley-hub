@@ -431,6 +431,50 @@ fn sections(app: &App) -> Vec<Section> {
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
     );
+    chats.row(
+        translated(locale, "Attendant signature"),
+        translated(
+            locale,
+            "Prefixes outgoing messages with your name in bold (for example, *Name:* on the first line).",
+        ),
+        move |ui, app| {
+            let mut enabled = app.settings.attendant_enabled;
+            let response = widgets::switch(ui, &palette, &mut enabled);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Attendant signature");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    enabled,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetAttendantEnabled(enabled));
+            }
+        },
+    );
+    chats.row(
+        translated(locale, "Attendant name"),
+        translated(
+            locale,
+            "Shown above each outgoing message while attendant signature is on.",
+        ),
+        move |ui, app| {
+            let mut name = app.settings.attendant_name.clone();
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .font(theme::regular(13.0))
+                    .text_color(palette.text)
+                    .desired_width(220.0)
+                    .hint_text(crate::i18n::gettext(app.locale, "Attendant name")),
+            );
+            if response.changed() {
+                app.actions.push(Action::SetAttendantName(name));
+            }
+        },
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(

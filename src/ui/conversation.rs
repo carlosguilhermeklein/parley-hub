@@ -1747,6 +1747,18 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let view_once = app.editing.is_none()
                 && (app.pending_supports_view_once() || app.pending_view_once);
             let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
+            let show_attendant = app.editing.is_none();
+            let active_attendant = app.settings.active_attendant_name();
+            let attendant_pill_width = if show_attendant {
+                attendant_button_width(ui, active_attendant.as_deref())
+            } else {
+                0.0
+            };
+            let attendant_width = if show_attendant {
+                attendant_pill_width + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
             let field_margin = ((line - line_height) / 2.0).round().max(0.0);
             // The text edit is at least one unrounded font row tall, a
             // fraction above the galley's rounded line. Measured in those rows,
@@ -1821,8 +1833,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     ui.add_space(COMPOSER_TEXT_GAP - ui.spacing().item_spacing.x - 8.0);
                 }
                 // The send button closes the row, flush with the field's end.
-                let field_width =
-                    (ui.available_width() - button_width - view_once_width - ui.spacing().item_spacing.x).max(0.0);
+                let field_width = (ui.available_width()
+                    - button_width
+                    - view_once_width
+                    - attendant_width
+                    - ui.spacing().item_spacing.x)
+                    .max(0.0);
                 // The ink is centred on the controls, not the line box: the
                 // span from a capital's top to a descender's bottom sits as far
                 // from the field's top as from its bottom. Inter's box leaves
@@ -2096,6 +2112,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         ui.add_space(bottom);
                         });
                     });
+                if show_attendant {
+                    let button = last_line(ui, line, |ui| {
+                        attendant_button(app, ui, active_attendant.as_deref(), attendant_pill_width)
+                    });
+                    attendant_menu(app, &button);
+                }
                 if view_once
                     && last_line(ui, line, |ui| view_once_button(app, ui))
                         .tab_stop(Stop::ViewOnce)
@@ -14630,4 +14652,212 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
             app.locale,
             "The recipient can open this photo only once, on their phone.",
         ))
+}
+
+/// Width of the composer's attendant button: a square icon when off, or a
+/// compact capsule carrying the active attendant's name.
+fn attendant_button_width(ui: &egui::Ui, active_name: Option<&str>) -> f32 {
+    let Some(name) = active_name else {
+        return COMPOSER_CONTROL;
+    };
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), theme::medium(12.5), Color32::WHITE)
+        .size()
+        .x;
+    (42.0 + text_width).clamp(COMPOSER_CONTROL, 148.0)
+}
+
+/// Quick toggle and attendant-name button beside Send in the composer.
+fn attendant_button(
+    app: &App,
+    ui: &mut egui::Ui,
+    active_name: Option<&str>,
+    width: f32,
+) -> egui::Response {
+    let palette = app.palette;
+    let active = active_name.is_some();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, COMPOSER_CONTROL), Sense::click());
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, COMPOSER_CONTROL / 2.0);
+    let label = match active_name {
+        Some(name) => crate::i18n::gettext(app.locale, "Attendant: *{name}:*")
+            .replace("{name}", name),
+        None => crate::i18n::gettext(app.locale, "Attendant signature").into_owned(),
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            active,
+            label.as_str(),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered() || response.has_focus();
+        let fill = if active {
+            if hovered {
+                palette.accent_hover
+            } else {
+                palette.accent
+            }
+        } else if app.attendant_menu_open {
+            palette.surface_active
+        } else if hovered {
+            palette.surface_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        if let Some(name) = active_name {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same((COMPOSER_CONTROL / 2.0) as u8), fill);
+            let icon_rect = Rect::from_center_size(
+                pos2(rect.left() + 18.0, rect.center().y),
+                Vec2::splat(16.0),
+            );
+            theme::paint_icon(ui, Icon::User, icon_rect, 15.0, palette.on_accent);
+            let text_max = (rect.width() - 42.0).max(0.0);
+            let text = widgets::line(
+                ui,
+                name,
+                theme::medium(12.5),
+                palette.on_accent,
+                text_max,
+                1,
+            );
+            text.paint(
+                ui,
+                pos2(rect.left() + 30.0, rect.center().y - text.size().y / 2.0),
+                palette.on_accent,
+            );
+        } else {
+            ui.painter()
+                .circle_filled(rect.center(), COMPOSER_CONTROL / 2.0, fill);
+            let color = if app.attendant_menu_open {
+                palette.accent
+            } else {
+                palette.secondary
+            };
+            theme::paint_icon(ui, Icon::User, rect, 20.0, color);
+        }
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+/// Popover for toggling the attendant signature and editing the attendant's name.
+fn attendant_menu(app: &mut App, button: &egui::Response) {
+    let id = button.id.with("attendant-menu");
+    let mut open = app.attendant_menu_open;
+    let picker_open = app.picker.is_some();
+    let just_opened = button.clicked() && !open;
+    if button.clicked() {
+        open = !open;
+        if open && picker_open {
+            app.actions.push(Action::ClosePicker);
+        }
+    }
+    let mut draw_open = open;
+    let mut closed_by_enter = false;
+    if draw_open && !picker_open {
+        let palette = app.palette;
+        let locale = app.locale;
+        egui::Popup::menu(button)
+            .id(id)
+            .open_bool(&mut draw_open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(248.0)
+            .frame(widgets::menu_frame(&palette))
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.horizontal(|ui| {
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(locale, "Attendant signature"),
+                        theme::semibold(13.5),
+                        palette.text,
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut enabled = app.settings.attendant_enabled;
+                        let toggle = widgets::switch(ui, &palette, &mut enabled);
+                        theme::reveal_focus(&toggle);
+                        if toggle.changed() {
+                            app.actions.push(Action::SetAttendantEnabled(enabled));
+                        }
+                    });
+                });
+                let mut name = app.settings.attendant_name.clone();
+                let name_id = id.with("name");
+                let submit = ui.memory(|memory| memory.has_focus(name_id))
+                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .id(name_id)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(crate::i18n::gettext(locale, "Attendant name")),
+                );
+                if just_opened && name.trim().is_empty() {
+                    response.request_focus();
+                }
+                if response.changed() {
+                    let was_empty = app.settings.attendant_name.trim().is_empty();
+                    let now_non_empty = !name.trim().is_empty();
+                    app.actions.push(Action::SetAttendantName(name.clone()));
+                    if was_empty && now_non_empty && !app.settings.attendant_enabled {
+                        app.actions.push(Action::SetAttendantEnabled(true));
+                    }
+                }
+                if submit {
+                    ui.close();
+                    closed_by_enter = true;
+                    app.actions.push(Action::FocusComposer);
+                }
+                let cleaned: String = name
+                    .chars()
+                    .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+                    .collect();
+                let trimmed = cleaned.trim();
+                if !trimmed.is_empty() {
+                    Frame::new()
+                        .fill(palette.surface)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            theme::text(
+                                ui,
+                                format!("{trimmed}:"),
+                                theme::bold(12.5),
+                                palette.text,
+                            );
+                            theme::text(
+                                ui,
+                                crate::i18n::gettext(locale, "Your message goes here"),
+                                theme::regular(12.5),
+                                palette.secondary,
+                            );
+                        });
+                } else {
+                    theme::paragraph(
+                        ui,
+                        crate::i18n::gettext(
+                            locale,
+                            "Type a name to prefix outgoing messages with *Name:* on the first line.",
+                        ),
+                        theme::regular(12.0),
+                        palette.secondary,
+                    );
+                }
+            });
+    }
+    if closed_by_enter {
+        draw_open = false;
+    }
+    if draw_open != app.attendant_menu_open {
+        app.actions.push(Action::SetAttendantMenu(draw_open));
+    }
 }

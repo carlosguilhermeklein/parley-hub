@@ -449,6 +449,10 @@ pub struct Settings {
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
+    /// Whether outgoing messages are prefixed with the attendant's name.
+    pub attendant_enabled: bool,
+    /// Attendant name prepended as `*<name>:*\n` to outgoing messages when enabled.
+    pub attendant_name: String,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
     /// Send typing state while composing.
@@ -567,6 +571,8 @@ impl Default for Settings {
             search_pane_width: 380.0,
             info_pane_width: 380.0,
             enter_sends: true,
+            attendant_enabled: false,
+            attendant_name: String::new(),
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
@@ -658,6 +664,35 @@ impl Settings {
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(str::to_owned)
+    }
+
+    /// Normalized attendant name (single-line, trimmed) while attendant
+    /// signature mode is enabled.
+    pub fn active_attendant_name(&self) -> Option<String> {
+        if !self.attendant_enabled {
+            return None;
+        }
+        let cleaned: String = self
+            .attendant_name
+            .chars()
+            .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// Prefixes an outgoing message with `*<name>:*\n` when attendant
+    /// signature mode is active and a non-empty name is set.
+    pub fn format_attendant_message(&self, text: &str) -> String {
+        let Some(name) = self.active_attendant_name() else {
+            return text.to_owned();
+        };
+        let header = format!("*{name}:*\n");
+        if text.starts_with(&header) {
+            text.to_owned()
+        } else {
+            format!("{header}{text}")
+        }
     }
 
     /// The remembered window geometry for the next window. A size or
@@ -1510,5 +1545,74 @@ mod giphy_tests {
             assert_eq!(limit.applies(false), direct, "{limit:?} for direct chats");
             assert_eq!(limit.applies(true), group, "{limit:?} for groups");
         }
+    }
+
+    #[test]
+    fn attendant_signature_prefixes_bold_name_and_newline_when_enabled() {
+        let settings = Settings {
+            attendant_enabled: true,
+            attendant_name: "carlos".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.format_attendant_message("oi bom dia"),
+            "*carlos:*\noi bom dia"
+        );
+        assert_eq!(
+            settings.format_attendant_message("linha 1\nlinha 2"),
+            "*carlos:*\nlinha 1\nlinha 2"
+        );
+    }
+
+    #[test]
+    fn attendant_signature_leaves_text_unchanged_when_off_or_blank() {
+        let off = Settings {
+            attendant_enabled: false,
+            attendant_name: "carlos".into(),
+            ..Settings::default()
+        };
+        assert_eq!(off.format_attendant_message("oi bom dia"), "oi bom dia");
+        assert_eq!(off.active_attendant_name(), None);
+
+        let blank = Settings {
+            attendant_enabled: true,
+            attendant_name: "   \n ".into(),
+            ..Settings::default()
+        };
+        assert_eq!(blank.format_attendant_message("oi bom dia"), "oi bom dia");
+        assert_eq!(blank.active_attendant_name(), None);
+    }
+
+    #[test]
+    fn attendant_signature_normalizes_name_and_avoids_double_prefix() {
+        let settings = Settings {
+            attendant_enabled: true,
+            attendant_name: "  Carlos\nSilva  ".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.active_attendant_name().as_deref(),
+            Some("Carlos Silva")
+        );
+        let once = settings.format_attendant_message("oi bom dia");
+        assert_eq!(once, "*Carlos Silva:*\noi bom dia");
+        assert_eq!(settings.format_attendant_message(&once), once);
+    }
+
+    #[test]
+    fn attendant_settings_default_off_and_round_trip_in_json() {
+        let legacy: Settings = serde_json::from_str(r#"{"enter_sends":true}"#).unwrap();
+        assert!(!legacy.attendant_enabled);
+        assert!(legacy.attendant_name.is_empty());
+
+        let saved = Settings {
+            attendant_enabled: true,
+            attendant_name: "carlos".into(),
+            ..Settings::default()
+        };
+        let again: Settings =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert!(again.attendant_enabled);
+        assert_eq!(again.attendant_name, "carlos");
     }
 }

@@ -653,6 +653,8 @@ pub struct App {
     next_pending_id: AttachmentId,
     /// Whether the composer plus menu is open or closing.
     pub composer_tools_open: bool,
+    /// Whether the composer attendant signature popover is open or closing.
+    pub attendant_menu_open: bool,
     /// In-chat audio player.
     pub player: Player,
     /// In-chat video player.
@@ -1675,6 +1677,7 @@ impl App {
             pending_view_once: false,
             next_pending_id: 0,
             composer_tools_open: false,
+            attendant_menu_open: false,
             player: Player::new(waker.clone()),
             video: crate::video::Player::new(waker.clone()),
             video_chat: None,
@@ -6286,6 +6289,7 @@ impl App {
             // A menu asked for in the chat being left is not opened later.
             self.open_message_menu = None;
             self.composer_tools_open = false;
+            self.attendant_menu_open = false;
             self.emoji_jump = None;
             self.jump_highlight = None;
             if let Some(previous) = self.open_chat.take() {
@@ -6722,6 +6726,7 @@ impl App {
         }
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
+        let text = self.settings.format_attendant_message(&text);
         self.backend.send(Command::SendText {
             chat,
             text,
@@ -6885,7 +6890,9 @@ impl App {
         let mut quoting = self.reply_to.take();
         let caption = caption.trim().to_owned();
         let (caption, mentions) = self.encode_composer_mentions(&chat, caption);
-        let caption = Some(caption).filter(|text| !text.is_empty());
+        let caption = Some(caption)
+            .filter(|text| !text.is_empty())
+            .map(|text| self.settings.format_attendant_message(&text));
         let mut caption = caption;
         let mut mentions = mentions;
         self.emoji_start = None;
@@ -8440,6 +8447,7 @@ impl App {
                 if let Some(text) = text {
                     self.editing = Some(id);
                     self.composer_tools_open = false;
+                    self.attendant_menu_open = false;
                     self.reply_to = None;
                     let cursor = text.chars().count();
                     self.composer = text;
@@ -8484,10 +8492,28 @@ impl App {
             Action::SetComposerTools(open) => {
                 self.composer_tools_open = open;
                 if open {
+                    self.attendant_menu_open = false;
                     self.picker = None;
                     self.reaction_target = None;
                     self.reaction_anchor = None;
                 }
+            }
+            Action::SetAttendantMenu(open) => {
+                self.attendant_menu_open = open;
+                if open {
+                    self.composer_tools_open = false;
+                    self.picker = None;
+                    self.reaction_target = None;
+                    self.reaction_anchor = None;
+                }
+            }
+            Action::SetAttendantEnabled(enabled) => {
+                self.settings.attendant_enabled = enabled;
+                self.mark_settings_dirty();
+            }
+            Action::SetAttendantName(name) => {
+                self.settings.attendant_name = name;
+                self.mark_settings_dirty();
             }
             Action::SendFiles(paths) => {
                 self.stage_files(paths);
@@ -8655,6 +8681,7 @@ impl App {
                 if self.open_chat.is_some() && self.recording.is_none() {
                     self.picker = None;
                     self.composer_tools_open = false;
+                    self.attendant_menu_open = false;
                     // An offline demo never opens the microphone.
                     #[cfg(any(test, feature = "demo"))]
                     let recorder = if self.backend.is_offline() {
@@ -8701,6 +8728,7 @@ impl App {
             }
             Action::TogglePicker(tab) => {
                 self.composer_tools_open = false;
+                self.attendant_menu_open = false;
                 self.emoji_start = None;
                 self.mention_start = None;
                 self.reaction_target = None;
@@ -21671,6 +21699,89 @@ mod tests {
             "a reader at the newest edge keeps following outgoing messages"
         );
         assert!(app.at_bottom);
+    }
+
+    #[test]
+    fn attendant_signature_applies_to_outgoing_text_and_captions() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let chat = "fixture@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        let ctx = egui::Context::default();
+
+        app.apply(Action::SetAttendantName("carlos".into()), &ctx);
+        app.apply(Action::SetAttendantEnabled(true), &ctx);
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "oi bom dia".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SendText { text, .. } if text == "*carlos:*\noi bom dia"
+            )),
+            "outgoing text carries the attendant prefix"
+        );
+
+        // Editing an existing message keeps the edited text as written.
+        app.editing = Some("msg-1".into());
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "texto editado".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::EditText { text, .. } if text == "texto editado"
+            )),
+            "editing does not re-prefix"
+        );
+
+        // Non-empty attachment captions are signed; empty captions stay None.
+        app.stage(Pending::File("/fixture/a.pdf".into()));
+        app.apply(
+            Action::SendPending {
+                account: app.account().id.clone(),
+                chat: chat.into(),
+                caption: "segue o arquivo".into(),
+                mentions: Vec::new(),
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SendFiles { caption: Some(text), .. } if text == "*carlos:*\nsegue o arquivo"
+            )),
+            "attachment caption carries the attendant prefix"
+        );
+
+        app.stage(Pending::File("/fixture/b.pdf".into()));
+        app.apply(
+            Action::SendPending {
+                account: app.account().id.clone(),
+                chat: chat.into(),
+                caption: String::new(),
+                mentions: Vec::new(),
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SendFiles { caption: None, .. }
+            )),
+            "empty attachment caption stays None"
+        );
     }
 
     const PREVIEW_CHAT: &str = "fixture@s.whatsapp.net";

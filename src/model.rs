@@ -3069,6 +3069,12 @@ pub enum Action {
     },
     /// Opens or closes the composer tools menu.
     SetComposerTools(bool),
+    /// Opens or closes the composer attendant signature popover.
+    SetAttendantMenu(bool),
+    /// Turns the attendant message signature on or off.
+    SetAttendantEnabled(bool),
+    /// Sets the attendant name prefixed to outgoing messages.
+    SetAttendantName(String),
     SendFiles(Vec<PathBuf>),
     /// Clipboard image as straight-alpha RGBA.
     PasteImage {

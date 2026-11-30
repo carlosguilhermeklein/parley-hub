@@ -4097,6 +4097,44 @@ msgstr "Reproduzida"
 msgid "not sent"
 msgstr "Enter envia"
 
+#: src/ui/settings.rs src/ui/conversation.rs
+msgid "Attendant signature"
+msgstr "Assinatura de atendente"
+
+#: src/ui/settings.rs
+msgid ""
+"Prefixes outgoing messages with your name in bold (for example, *Name:* on "
+"the first line)."
+msgstr ""
+"Adiciona seu nome em negrito no início das mensagens enviadas (por exemplo, "
+"*Nome:* na primeira linha)."
+
+#: src/ui/settings.rs src/ui/conversation.rs
+msgid "Attendant name"
+msgstr "Nome do atendente"
+
+#: src/ui/settings.rs
+msgid "Shown above each outgoing message while attendant signature is on."
+msgstr ""
+"Exibido acima de cada mensagem enviada enquanto a assinatura de atendente "
+"estiver ativa."
+
+#: src/ui/conversation.rs
+#, rust-format
+msgid "Attendant: *{name}:*"
+msgstr "Atendente: *{name}:*"
+
+#: src/ui/conversation.rs
+msgid "Your message goes here"
+msgstr "Sua mensagem aparece aqui"
+
+#: src/ui/conversation.rs
+msgid ""
+"Type a name to prefix outgoing messages with *Name:* on the first line."
+msgstr ""
+"Digite um nome para adicionar *Nome:* na primeira linha das mensagens "
+"enviadas."
+
 #~ msgid "Back to the chats"
 #~ msgstr "Voltar para as conversas"
 
