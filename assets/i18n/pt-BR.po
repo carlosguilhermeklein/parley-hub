@@ -4103,11 +4103,16 @@ msgstr "Assinatura de atendente"
 
 #: src/ui/settings.rs
 msgid ""
-"Prefixes outgoing messages with your name in bold (for example, *Name:* on "
-"the first line)."
+"Prefixes this number's outgoing messages with your name in bold (for "
+"example, *Name:* on the first line). Each linked number has its own setting."
 msgstr ""
-"Adiciona seu nome em negrito no início das mensagens enviadas (por exemplo, "
-"*Nome:* na primeira linha)."
+"Adiciona seu nome em negrito no início das mensagens enviadas por este "
+"número (por exemplo, *Nome:* na primeira linha). Cada número conectado tem "
+"sua própria configuração."
+
+#: src/ui/settings.rs
+msgid "Attendant"
+msgstr "Atendente"
 
 #: src/ui/settings.rs src/ui/conversation.rs
 msgid "Attendant name"

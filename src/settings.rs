@@ -449,10 +449,6 @@ pub struct Settings {
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
-    /// Whether outgoing messages are prefixed with the attendant's name.
-    pub attendant_enabled: bool,
-    /// Attendant name prepended as `*<name>:*\n` to outgoing messages when enabled.
-    pub attendant_name: String,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
     /// Send typing state while composing.
@@ -571,8 +567,6 @@ impl Default for Settings {
             search_pane_width: 380.0,
             info_pane_width: 380.0,
             enter_sends: true,
-            attendant_enabled: false,
-            attendant_name: String::new(),
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
@@ -664,35 +658,6 @@ impl Settings {
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(str::to_owned)
-    }
-
-    /// Normalized attendant name (single-line, trimmed) while attendant
-    /// signature mode is enabled.
-    pub fn active_attendant_name(&self) -> Option<String> {
-        if !self.attendant_enabled {
-            return None;
-        }
-        let cleaned: String = self
-            .attendant_name
-            .chars()
-            .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
-            .collect();
-        let trimmed = cleaned.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    }
-
-    /// Prefixes an outgoing message with `*<name>:*\n` when attendant
-    /// signature mode is active and a non-empty name is set.
-    pub fn format_attendant_message(&self, text: &str) -> String {
-        let Some(name) = self.active_attendant_name() else {
-            return text.to_owned();
-        };
-        let header = format!("*{name}:*\n");
-        if text.starts_with(&header) {
-            text.to_owned()
-        } else {
-            format!("{header}{text}")
-        }
     }
 
     /// The remembered window geometry for the next window. A size or
@@ -878,6 +843,12 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// Whether this number's outgoing messages are prefixed with the
+    /// attendant's name.
+    pub attendant_enabled: bool,
+    /// Attendant name prepended as `*<name>:*\n` to this number's outgoing
+    /// messages when enabled.
+    pub attendant_name: String,
 }
 
 impl Default for AccountSettings {
@@ -894,11 +865,42 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            attendant_enabled: false,
+            attendant_name: String::new(),
         }
     }
 }
 
 impl AccountSettings {
+    /// Normalized attendant name (single-line, trimmed) while attendant
+    /// signature mode is enabled for this number.
+    pub fn active_attendant_name(&self) -> Option<String> {
+        if !self.attendant_enabled {
+            return None;
+        }
+        let cleaned: String = self
+            .attendant_name
+            .chars()
+            .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// Prefixes an outgoing message with `*<name>:*\n` when attendant
+    /// signature mode is active for this number and a name is set.
+    pub fn format_attendant_message(&self, text: &str) -> String {
+        let Some(name) = self.active_attendant_name() else {
+            return text.to_owned();
+        };
+        let header = format!("*{name}:*\n");
+        if text.starts_with(&header) {
+            text.to_owned()
+        } else {
+            format!("{header}{text}")
+        }
+    }
+
     pub fn from_legacy(settings: &Settings) -> Self {
         Self {
             send_read_receipts: settings.send_read_receipts,
@@ -912,6 +914,8 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            attendant_enabled: false,
+            attendant_name: String::new(),
         }
     }
 
@@ -1549,10 +1553,10 @@ mod giphy_tests {
 
     #[test]
     fn attendant_signature_prefixes_bold_name_and_newline_when_enabled() {
-        let settings = Settings {
+        let settings = AccountSettings {
             attendant_enabled: true,
             attendant_name: "carlos".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(
             settings.format_attendant_message("oi bom dia"),
@@ -1566,18 +1570,18 @@ mod giphy_tests {
 
     #[test]
     fn attendant_signature_leaves_text_unchanged_when_off_or_blank() {
-        let off = Settings {
+        let off = AccountSettings {
             attendant_enabled: false,
             attendant_name: "carlos".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(off.format_attendant_message("oi bom dia"), "oi bom dia");
         assert_eq!(off.active_attendant_name(), None);
 
-        let blank = Settings {
+        let blank = AccountSettings {
             attendant_enabled: true,
             attendant_name: "   \n ".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(blank.format_attendant_message("oi bom dia"), "oi bom dia");
         assert_eq!(blank.active_attendant_name(), None);
@@ -1585,10 +1589,10 @@ mod giphy_tests {
 
     #[test]
     fn attendant_signature_normalizes_name_and_avoids_double_prefix() {
-        let settings = Settings {
+        let settings = AccountSettings {
             attendant_enabled: true,
             attendant_name: "  Carlos\nSilva  ".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(
             settings.active_attendant_name().as_deref(),
@@ -1601,16 +1605,16 @@ mod giphy_tests {
 
     #[test]
     fn attendant_settings_default_off_and_round_trip_in_json() {
-        let legacy: Settings = serde_json::from_str(r#"{"enter_sends":true}"#).unwrap();
+        let legacy: AccountSettings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
         assert!(!legacy.attendant_enabled);
         assert!(legacy.attendant_name.is_empty());
 
-        let saved = Settings {
+        let saved = AccountSettings {
             attendant_enabled: true,
             attendant_name: "carlos".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
-        let again: Settings =
+        let again: AccountSettings =
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert!(again.attendant_enabled);
         assert_eq!(again.attendant_name, "carlos");

@@ -6726,7 +6726,7 @@ impl App {
         }
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
-        let text = self.settings.format_attendant_message(&text);
+        let text = self.account().settings.format_attendant_message(&text);
         self.backend.send(Command::SendText {
             chat,
             text,
@@ -6892,7 +6892,7 @@ impl App {
         let (caption, mentions) = self.encode_composer_mentions(&chat, caption);
         let caption = Some(caption)
             .filter(|text| !text.is_empty())
-            .map(|text| self.settings.format_attendant_message(&text));
+            .map(|text| self.account().settings.format_attendant_message(&text));
         let mut caption = caption;
         let mut mentions = mentions;
         self.emoji_start = None;
@@ -8508,12 +8508,14 @@ impl App {
                 }
             }
             Action::SetAttendantEnabled(enabled) => {
-                self.settings.attendant_enabled = enabled;
-                self.mark_settings_dirty();
+                let account = self.account_mut();
+                account.settings.attendant_enabled = enabled;
+                account.mark_settings_dirty();
             }
             Action::SetAttendantName(name) => {
-                self.settings.attendant_name = name;
-                self.mark_settings_dirty();
+                let account = self.account_mut();
+                account.settings.attendant_name = name;
+                account.mark_settings_dirty();
             }
             Action::SendFiles(paths) => {
                 self.stage_files(paths);
@@ -21781,6 +21783,50 @@ mod tests {
                 Command::SendFiles { caption: None, .. }
             )),
             "empty attachment caption stays None"
+        );
+    }
+
+    #[test]
+    fn attendant_signature_belongs_to_one_number() {
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let mut app = App::headless(dirs.clone(), Settings::default()).0;
+        let second = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        app.accounts.push(second);
+        let ctx = egui::Context::default();
+        let chat = "fixture@s.whatsapp.net";
+
+        // The first number signs.
+        app.apply(Action::SetAttendantName("carlos".into()), &ctx);
+        app.apply(Action::SetAttendantEnabled(true), &ctx);
+        assert!(app.accounts[0].settings.attendant_enabled);
+        assert!(!app.accounts[1].settings.attendant_enabled);
+
+        // The second number, on screen, sends as written.
+        app.active = 1;
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.open_chat = Some(chat.into());
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "oi bom dia".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SendText { text, .. } if text == "oi bom dia"
+            )),
+            "another number does not carry the first number's signature"
         );
     }
 
