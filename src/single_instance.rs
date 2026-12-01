@@ -23,7 +23,8 @@ const PREFIX: &str = "fastsapp:";
 const OK: &str = "ok";
 
 /// Fixed port of copies that predate the lock. They never take it.
-const LEGACY_PORT: u16 = 47_119;
+// Not ZapFast's 47_119: a ZapFast running beside it must not pass for this app.
+const LEGACY_PORT: u16 = 47_131;
 /// Longest request accepted on the legacy port.
 const LEGACY_REQUEST_LIMIT: usize = 256;
 /// Time a client gets to send its whole request on the legacy port.

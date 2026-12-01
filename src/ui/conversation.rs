@@ -296,7 +296,7 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
     ui.painter().text(
         center,
         Align2::CENTER_CENTER,
-        "ZapFast",
+        "Parley Hub",
         theme::bold(24.0),
         palette.text,
     );

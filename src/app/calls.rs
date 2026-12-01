@@ -514,7 +514,7 @@ impl App {
             // Behind the app lock the desktop learns that a call came, and
             // nothing about who is calling.
             (
-                "ZapFast".to_owned(),
+                "Parley Hub".to_owned(),
                 crate::i18n::gettext(self.locale, "Incoming call").into_owned(),
                 None,
             )
@@ -583,7 +583,7 @@ impl App {
         }
         let (title, body, picture) = if self.app_lock.is_locked() {
             (
-                "ZapFast".to_owned(),
+                "Parley Hub".to_owned(),
                 crate::i18n::gettext(self.locale, "Incoming call").into_owned(),
                 None,
             )
@@ -1042,7 +1042,7 @@ mod tests {
             "nothing is declined: {sent:?}"
         );
         let said =
-            "Ada is calling Book club. ZapFast can't join group calls yet: answer on your phone.";
+            "Ada is calling Book club. Parley Hub can't join group calls yet: answer on your phone.";
         assert_eq!(app.notifications.shown.len(), 1);
         assert_eq!(app.notifications.shown[0].title, "Book club");
         assert_eq!(app.notifications.shown[0].body, said);
@@ -1078,7 +1078,8 @@ mod tests {
         assert!(
             app.toasts
                 .iter()
-                .any(|toast| toast.message == crate::calls::CALL_LINKS_OFF)
+                .any(|toast| toast.message
+                    == crate::i18n::gettext(app.locale, crate::calls::CALL_LINKS_OFF))
         );
     }
 

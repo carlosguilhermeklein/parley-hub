@@ -810,9 +810,9 @@ fn registered_number(typed: &str, jid: &Jid, pn_jid: Option<&Jid>) -> String {
 fn device_name() -> String {
     let host = crate::util::hostname();
     if host.is_empty() {
-        "ZapFast".to_owned()
+        "Parley Hub".to_owned()
     } else {
-        format!("ZapFast ({host})")
+        format!("Parley Hub ({host})")
     }
 }
 

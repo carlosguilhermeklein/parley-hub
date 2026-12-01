@@ -3,7 +3,7 @@ name: Build Windows
 on:
   push:
     branches: [main]
-    tags: ["atendente-*"]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -45,14 +45,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
           $numeric = $version.Split("-")[0]
-          $baseName = "zapfast-v$version-x86_64-pc-windows-msvc"
+          $baseName = "parley-hub-v$version-x86_64-pc-windows-msvc"
 
           New-Item -ItemType Directory -Force dist | Out-Null
 
           # 1. Portable ZIP
           $portableDir = "dist\$baseName-portable"
           New-Item -ItemType Directory -Force $portableDir | Out-Null
-          Copy-Item "target\x86_64-pc-windows-msvc\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\zapfast-portable.txt $portableDir
+          Copy-Item "target\x86_64-pc-windows-msvc\release\parley-hub.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\zapfast-portable.txt $portableDir
           $zipPath = "dist\$baseName-portable.zip"
           Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -Force
           Remove-Item -Recurse -Force $portableDir
@@ -65,9 +65,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $msiPayload = (New-Item -ItemType Directory -Force "dist\msi-payload").FullName
-          Copy-Item "target\x86_64-pc-windows-msvc\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\windows\zapfast-installer.txt $msiPayload
+          Copy-Item "target\x86_64-pc-windows-msvc\release\parley-hub.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\windows\zapfast-installer.txt $msiPayload
           $msiPath = "dist\$baseName.msi"
-          wix build packaging\windows\zapfast.wxs `
+          wix build packaging\windows\parley-hub.wxs `
             -arch x64 `
             -ext WixToolset.Util.wixext `
             -d "Version=$numeric" `
@@ -84,7 +84,7 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: zapfast-windows-x64
+          name: parley-hub-windows-x64
           path: |
             dist/*.msi
             dist/*.zip
@@ -109,13 +109,13 @@ jobs:
             "latest"
           }
 
-          $title = if ($tag -eq "latest") { "ZapFast Atendente (Windows)" } else { "ZapFast $tag" }
+          $title = if ($tag -eq "latest") { "Parley Hub (Windows)" } else { "Parley Hub $tag" }
           $notes = @(
-            "Build Windows x64 com a função de **Assinatura de atendente** (`*Nome:*` na primeira linha)."
+            "Build Windows x64 do Parley Hub (baseado no ZapFast), com **Assinatura de atendente** por número."
             ""
             "### Downloads"
             "- **Instalador (`.msi`):** instala no Windows com atalho no Menu Iniciar e opção de desinstalar em Aplicativos Instalados (não pede senha de administrador)."
-            "- **Portátil (`.zip`):** extraia e abra o `zapfast.exe` direto, sem instalar."
+            "- **Portátil (`.zip`):** extraia e abra o `parley-hub.exe` direto, sem instalar."
           ) -join "`n"
 
           if ($tag -eq "latest") {

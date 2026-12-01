@@ -4,9 +4,9 @@ version = "0.21.3"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "A native WhatsApp client built with Rust and egui"
-homepage = "https://zapfast.rocks"
-repository = "https://github.com/crmne/zapfast"
+description = "WhatsApp, Microsoft Teams and Openfire/Spark in one native desktop app, based on ZapFast"
+homepage = "https://github.com/carlosguilhermeklein/parley-hub"
+repository = "https://github.com/carlosguilhermeklein/parley-hub"
 keywords = ["whatsapp", "chat", "egui", "messaging"]
 categories = ["gui"]
 
@@ -15,7 +15,7 @@ name = "zapfast"
 path = "src/lib.rs"
 
 [[bin]]
-name = "zapfast"
+name = "parley-hub"
 path = "src/main.rs"
 
 [dependencies]
