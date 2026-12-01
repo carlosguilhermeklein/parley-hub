@@ -33,7 +33,7 @@
       DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="ParleyHubIcon" SourceFile="$(sys.SOURCEFILEDIR)zapfast.ico" />
+    <Icon Id="ParleyHubIcon" SourceFile="$(sys.SOURCEFILEDIR)parley-hub.ico" />
     <Property Id="ARPPRODUCTICON" Value="ParleyHubIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/carlosguilhermeklein/parley-hub" />
     <Property Id="ARPCOMMENTS" Value="Based on ZapFast, © 2026 Carmine Paolino, MIT License. Not affiliated with WhatsApp, Meta or Microsoft." />

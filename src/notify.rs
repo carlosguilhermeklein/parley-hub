@@ -462,11 +462,11 @@ fn deliver(
             App::new(notification_app_id(), "Parley Hub")
                 .desktop_entry("zapfast")
                 .icon("zapfast")
-                // ZapFast's green, the theme's accent, behind the logo on
-                // Windows toasts, so Windows 11's dark theme leaves it as drawn.
+                // The icon's own slate behind the logo on Windows toasts, so
+                // Windows 11's dark theme leaves it as drawn.
                 .logo(
-                    include_bytes!("../packaging/macos/icon-1024.png"),
-                    [0x00, 0xa8, 0x84],
+                    include_bytes!("../packaging/icons/parley-hub-1024.png"),
+                    [0x22, 0x2a, 0x3a],
                 ),
         )
     }) {
