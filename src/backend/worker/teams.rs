@@ -24,6 +24,20 @@ enum Out {
     /// The newest messages of a chat.
     History { chat: ChatId },
     Send { chat: ChatId, text: String },
+    /// Files for a chat, the caption going with the first.
+    SendFiles {
+        chat: ChatId,
+        paths: Vec<PathBuf>,
+        caption: Option<String>,
+    },
+    /// A file a message carries, fetched to `path`.
+    Download {
+        chat: ChatId,
+        id: String,
+        card: Option<usize>,
+        file: TeamsFile,
+        path: PathBuf,
+    },
     /// Someone's profile photo, saved at `path`.
     Photo { id: String, path: PathBuf },
     /// Tells Teams the chat is read up to `through_ms`.
@@ -51,6 +65,23 @@ pub enum Incoming {
         result: Result<String, String>,
     },
     Avatar { id: String, path: Option<PathBuf> },
+    /// A file sent from `path`: its message id on Teams and its caption, or
+    /// why it was not sent.
+    SentFile {
+        chat: ChatId,
+        path: PathBuf,
+        name: String,
+        result: Result<(String, Option<String>), String>,
+    },
+}
+
+/// A file or picture a Teams message carries.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TeamsFile {
+    name: String,
+    url: String,
+    /// A picture in the message itself, kept by Teams rather than in OneDrive.
+    image: bool,
 }
 
 #[derive(Debug)]
@@ -67,6 +98,12 @@ pub struct Received {
     sender_name: Option<String>,
     timestamp: i64,
     text: String,
+    file: Option<TeamsFile>,
+}
+
+/// The archive meta key holding the file a message carries.
+fn file_key(chat: &str, id: &str) -> String {
+    format!("teams_file:{chat}:{id}")
 }
 
 impl Worker {
@@ -155,6 +192,82 @@ impl Worker {
                     });
                 }
             }
+            Command::SendFiles {
+                chat,
+                paths,
+                caption,
+                ..
+            } => {
+                if !self.ask_teams(Out::SendFiles {
+                    chat: chat.clone(),
+                    paths,
+                    caption,
+                }) {
+                    self.refuse(chat, None, Unsent::Text(String::new()), Refusal::Offline);
+                }
+            }
+            Command::SendImage {
+                chat,
+                width,
+                height,
+                rgba,
+                caption,
+                ..
+            } => {
+                // A pasted picture goes up as a PNG file.
+                let dir = self.dirs.media_cache_dir();
+                let path = dir.join(format!("pasted-{}.png", crate::util::now()));
+                let saved = std::fs::create_dir_all(&dir)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        image::RgbaImage::from_raw(width, height, rgba)
+                            .ok_or_else(|| "the pasted picture is damaged".to_owned())?
+                            .save(&path)
+                            .map_err(|error| error.to_string())
+                    });
+                match saved {
+                    Ok(()) => {
+                        self.ask_teams(Out::SendFiles {
+                            chat,
+                            paths: vec![path],
+                            caption,
+                        });
+                    }
+                    Err(error) => self.emit(Event::Error(format!("Not sent: {error}"))),
+                }
+            }
+            Command::Download {
+                manual,
+                card,
+                chat,
+                message,
+            } => {
+                let file: Option<TeamsFile> = self
+                    .archive
+                    .meta(&file_key(&chat, &message))
+                    .ok()
+                    .flatten()
+                    .and_then(|json| serde_json::from_str(&json).ok());
+                let Some(file) = file else {
+                    return Some(Command::Download {
+                        manual,
+                        card,
+                        chat,
+                        message,
+                    });
+                };
+                let path = self
+                    .dirs
+                    .media_cache_dir()
+                    .join(format!("{message}-{}", super::xmpp::safe_name(&file.name)));
+                self.ask_teams(Out::Download {
+                    chat,
+                    id: message,
+                    card,
+                    file,
+                    path,
+                });
+            }
             Command::FetchAvatar { id, full } => {
                 let path = self.avatar_file(&id, full);
                 if !self.ask_teams(Out::Photo { id: id.clone(), path }) {
@@ -232,6 +345,20 @@ impl Worker {
                 for received in messages {
                     let from_me = received.sender == me;
                     let push_name = received.sender_name.clone();
+                    let content = match &received.file {
+                        Some(file) => {
+                            if let Ok(json) = serde_json::to_string(file) {
+                                let _ = self.archive.set_meta(&file_key(&chat, &received.id), &json);
+                            }
+                            let caption = Some(received.text.clone()).filter(|text| !text.is_empty());
+                            super::xmpp::file_content(
+                                super::xmpp::media(&file.name, 0, None),
+                                file.name.clone(),
+                                caption,
+                            )
+                        }
+                        None => Content::text(received.text.clone()),
+                    };
                     self.store_message(
                         Message {
                             id: received.id,
@@ -241,7 +368,7 @@ impl Worker {
                             from_me,
                             timestamp: received.timestamp,
                             history_order: None,
-                            content: Content::text(received.text),
+                            content,
                             status: if from_me { Delivery::Sent } else { Delivery::None },
                             delivered_at: None,
                             read_at: None,
@@ -295,6 +422,47 @@ impl Worker {
                 full: false,
                 path,
             }),
+            Incoming::SentFile {
+                chat,
+                path,
+                name,
+                result,
+            } => match result {
+                Ok((id, caption)) => {
+                    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    let content = super::xmpp::file_content(
+                        super::xmpp::media(&name, size, Some(path)),
+                        name,
+                        caption,
+                    );
+                    self.store_message(
+                        Message {
+                            id: id.clone(),
+                            chat,
+                            sender: self.me(),
+                            sender_name: None,
+                            from_me: true,
+                            timestamp: id
+                                .parse::<i64>()
+                                .map_or_else(|_| crate::util::now(), |ms| ms / 1000),
+                            history_order: None,
+                            content,
+                            status: Delivery::Sent,
+                            delivered_at: None,
+                            read_at: None,
+                            quoted: None,
+                            reactions: Vec::new(),
+                            edited: false,
+                            mentions: Vec::new(),
+                            forwarded: false,
+                            thumbnail: None,
+                        },
+                        None,
+                        None,
+                    );
+                }
+                Err(error) => self.emit(Event::Error(format!("{name} not sent: {error}"))),
+            },
         }
     }
 }
@@ -415,6 +583,86 @@ fn received(message: &serde_json::Value) -> Option<Received> {
             .filter(|name| !name.is_empty()),
         timestamp,
         text,
+        file: attachment(message),
+    })
+}
+
+/// The first file a message carries: one of its OneDrive/SharePoint files,
+/// else a picture Teams keeps in the message itself.
+fn attachment(message: &serde_json::Value) -> Option<TeamsFile> {
+    // `files` is JSON written as text, or sometimes the array itself.
+    let files = &message["properties"]["files"];
+    let files = match files.as_str() {
+        Some(text) => serde_json::from_str(text).unwrap_or_default(),
+        None => files.clone(),
+    };
+    if let Some(file) = files.as_array().and_then(|files| files.first()) {
+        let url = file["fileInfo"]["fileUrl"]
+            .as_str()
+            .or_else(|| file["objectUrl"].as_str())?;
+        let name = file["fileName"]
+            .as_str()
+            .or_else(|| file["title"].as_str())
+            .unwrap_or("file");
+        return Some(TeamsFile {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            image: false,
+        });
+    }
+    let content = message["content"].as_str()?;
+    let start = content.find("<img")?;
+    let tag = &content[start..start + content[start..].find('>')?];
+    // Emoji are pictures too; only an uploaded image is an attachment.
+    if !tag.contains("AMSImage") {
+        return None;
+    }
+    let src = tag.split("src=\"").nth(1)?.split('"').next()?;
+    Some(TeamsFile {
+        name: "image.png".to_owned(),
+        url: src.replace("&amp;", "&"),
+        image: true,
+    })
+}
+
+/// The SharePoint site a file address lives in, as Teams' `baseUrl` names it:
+/// the address up to the segment after `/personal/` or `/sites/`.
+fn site_url(url: &str) -> String {
+    for marker in ["/personal/", "/sites/"] {
+        if let Some(start) = url.find(marker) {
+            let after = start + marker.len();
+            let end = url[after..].find('/').map_or(url.len(), |slash| after + slash + 1);
+            return url[..end].to_owned();
+        }
+    }
+    String::new()
+}
+
+/// A message's properties as the Teams web app sends them, with `files` as
+/// the JSON text of its file entries.
+fn properties(files: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "importance": "", "links": "[]", "mentions": "[]", "onbehalfof": null,
+        "files": files.to_string(), "qtdMsgs": "[]", "formatVariant": "TEAMS",
+    })
+}
+
+/// A file's entry in a message's `files`, as the Teams web app writes it.
+fn file_entry(name: &str, attachment_id: &str, url: &str) -> serde_json::Value {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    let site = site_url(url);
+    serde_json::json!({
+        "@type": "http://schema.skype.com/File", "version": 2,
+        "id": attachment_id, "itemid": attachment_id, "baseUrl": site,
+        "type": extension, "fileType": extension, "title": name, "fileName": name,
+        "state": "active", "objectUrl": url,
+        "fileInfo": {"itemId": null, "fileUrl": url, "siteUrl": site,
+                     "serverRelativeUrl": "", "shareUrl": null, "shareId": null},
+        "fileChicletState": {"serviceName": "p2p", "state": "active"},
+        "permissionScope": "users",
     })
 }
 
@@ -543,10 +791,7 @@ async fn session(
                     history(&listing, &chat, conversation_of(&chat, &my_id), &report).await
                 }
                 Some(Out::Send { chat, text }) => {
-                    let properties = serde_json::json!({
-                        "importance": "", "links": "[]", "mentions": "[]", "onbehalfof": null,
-                        "files": "[]", "qtdMsgs": "[]", "formatVariant": "TEAMS",
-                    });
+                    let properties = properties(&serde_json::json!([]));
                     let result = Messages::new(&session)
                         .post_message(
                             &ConversationRef::chat(conversation_of(&chat, &my_id)),
@@ -574,6 +819,29 @@ async fn session(
                     });
                     report(Incoming::Avatar { id, path });
                 }
+                Some(Out::SendFiles { chat, paths, caption }) => {
+                    let conversation = conversation_of(&chat, &my_id).to_owned();
+                    let name = me.display_name.clone().unwrap_or_default();
+                    let mut caption = caption.filter(|caption| !caption.trim().is_empty());
+                    for path in paths {
+                        let file_name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file".to_owned());
+                        let sending = caption.take();
+                        let result = send_file(
+                            &session, &graph, &listing, &conversation, &my_guid, &name, &path,
+                            &file_name, sending.as_deref(),
+                        )
+                        .await
+                        .map(|id| (id, sending));
+                        report(Incoming::SentFile { chat: chat.clone(), path, name: file_name, result });
+                    }
+                }
+                Some(Out::Download { chat, id, card, file, path }) => {
+                    let result = download(&session, &graph, &file, path).await;
+                    let _ = commands.send(Command::Downloaded { card, chat, id, result });
+                }
                 Some(Out::Read { chat, through_ms }) => {
                     let horizon = teams_chatsvc::read_horizon::read_up_to(
                         chrono::DateTime::from_timestamp_millis(through_ms).unwrap_or_default(),
@@ -590,6 +858,158 @@ async fn session(
     if let Some(realtime) = realtime {
         realtime.stop().await;
     }
+}
+
+/// Sends one file: a picture inline through Teams' image store, anything
+/// else through OneDrive, shared with the chat's members. Returns the
+/// message's id on Teams.
+#[cfg(windows)]
+#[expect(clippy::too_many_arguments)]
+async fn send_file(
+    session: &teams_session::Session,
+    graph: &teams_graph::Graph,
+    listing: &teams_chatsvc::ChatListing,
+    conversation: &str,
+    my_guid: &str,
+    display_name: &str,
+    path: &std::path::Path,
+    file_name: &str,
+    caption: Option<&str>,
+) -> Result<String, String> {
+    use teams_chatsvc::{ConversationRef, Messages};
+    // shortcut: the file is read whole, as rusty-teams' upload takes it; stream it if large files matter.
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let caption = caption.map(text_to_html).unwrap_or_default();
+    let mime = mime_guess2::from_path(path).first_or_octet_stream();
+    let (html, files) = if mime.type_() == "image" {
+        let extension = mime.subtype().as_str().to_owned();
+        let image = teams_chatsvc::ams::Ams::new(session)
+            .upload_image(conversation, &bytes, &format!("image.{extension}"))
+            .await
+            .map_err(|error| error.to_string())?;
+        let tag = format!(
+            r#"<img itemtype="http://schema.skype.com/AMSImage" itemscope="" src="{}" itemid="{}" alt="image">"#,
+            image.url, image.object_id
+        );
+        (format!("{caption}<p>{tag}</p>"), serde_json::json!([]))
+    } else {
+        let uploaded = graph
+            .upload_file(&teams_graph::UploadDestination::ChatFiles, file_name, &bytes, &|_| {})
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut reference = uploaded
+            .reference()
+            .ok_or_else(|| "OneDrive did not describe the uploaded file".to_owned())?;
+        // An upload grants no one access: the chat's members are invited to it.
+        let recipients: Vec<teams_graph::Recipient> = members(listing, conversation, my_guid)
+            .await
+            .into_iter()
+            .map(teams_graph::Recipient::ObjectId)
+            .collect();
+        if let Some(link) = graph
+            .share_item(&uploaded, &recipients)
+            .await
+            .map_err(|error| format!("could not share it with the chat: {error}"))?
+        {
+            reference.content_url = link;
+        }
+        (
+            caption,
+            serde_json::json!([file_entry(
+                &reference.name,
+                &reference.attachment_id,
+                &reference.content_url
+            )]),
+        )
+    };
+    Messages::new(session)
+        .post_message(
+            &ConversationRef::chat(conversation),
+            &html,
+            display_name,
+            &properties(&files),
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The people a file is shared with: everyone in the chat but us.
+#[cfg(windows)]
+async fn members(
+    listing: &teams_chatsvc::ChatListing,
+    conversation: &str,
+    my_guid: &str,
+) -> Vec<String> {
+    if conversation == NOTES {
+        return Vec::new();
+    }
+    if let Some(other) = other_in_one_to_one(conversation, my_guid) {
+        return vec![other];
+    }
+    let Ok(thread) = listing.thread(conversation).await else {
+        return Vec::new();
+    };
+    thread["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member["id"].as_str()?.strip_prefix("8:orgid:"))
+        .filter(|guid| *guid != my_guid)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Fetches a file a message carries to `path`.
+#[cfg(windows)]
+async fn download(
+    session: &teams_session::Session,
+    graph: &teams_graph::Graph,
+    file: &TeamsFile,
+    path: PathBuf,
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if file.image {
+        let bytes = if teams_chatsvc::is_ams_image_url(&file.url) {
+            teams_chatsvc::ams::Ams::new(session)
+                .download_image(&file.url)
+                .await
+                .map(|image| image.bytes)
+                .map_err(|error| error.to_string())?
+        } else if teams_chatsvc::is_link_image_url(&file.url) {
+            teams_chatsvc::Messages::new(session)
+                .link_image(&file.url)
+                .await
+                .map(|image| image.bytes)
+                .map_err(|error| error.to_string())?
+        } else {
+            graph
+                .download_hosted_content(&file.url)
+                .await
+                .map(|image| image.bytes)
+                .map_err(|error| error.to_string())?
+        };
+        std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+        return Ok(path);
+    }
+    let shared = graph
+        .resolve_share(&file.url)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut out = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+    for (start, end) in teams_graph::download_ranges(shared.size, teams_graph::DOWNLOAD_CHUNK_BYTES) {
+        let last = end + 1 == shared.size;
+        let chunk = graph
+            .download_range(&shared.download_url, start, (!last).then_some(end))
+            .await
+            .map_err(|error| error.to_string())?;
+        out.write_all(&chunk).map_err(|error| error.to_string())?;
+    }
+    Ok(path)
 }
 
 /// The newest chats, named by their topic or by the people in them.
@@ -616,11 +1036,21 @@ async fn list_chats(
         .iter()
         .filter_map(|conversation| other_in_one_to_one(conversation["id"].as_str()?, my_guid))
         .collect();
-    let names: std::collections::HashMap<String, String> =
-        teams_chatsvc::UserProfiles::new(session)
-            .fetch(&others)
-            .await
-            .unwrap_or_default()
+    let lookup = teams_chatsvc::UserProfiles::new(session);
+    let mut profiles = lookup.fetch(&others).await.unwrap_or_default();
+    // The directory answers only for our own organization; people of others
+    // are looked up as federated, as rusty-teams' own client does.
+    let missing: Vec<String> = others
+        .iter()
+        .filter(|guid| !profiles.iter().any(|profile| profile.user_id.ends_with(guid.as_str())))
+        .cloned()
+        .collect();
+    if !missing.is_empty()
+        && let Ok(federated) = lookup.fetch_federated(&missing).await
+    {
+        profiles.extend(federated);
+    }
+    let names: std::collections::HashMap<String, String> = profiles
             .into_iter()
             .filter_map(|profile| {
                 let guid = profile.user_id.rsplit(':').next()?.to_owned();
@@ -727,7 +1157,31 @@ mod tests {
                 sender_name: Some("Ana".into()),
                 timestamp: 1_700_000_000,
                 text: "Bom dia".into(),
+                file: None,
             })
+        );
+        let with_file = serde_json::json!({
+            "id": "2", "messagetype": "RichText/Html",
+            "from": "https://x/v1/users/ME/contacts/8:orgid:ana", "content": "<p>segue</p>",
+            "properties": {"files": "[{\"fileName\":\"nota.pdf\",\"objectUrl\":\"https://t.sharepoint.com/personal/ana_t/Documents/nota.pdf\"}]"},
+        });
+        let file = received(&with_file).and_then(|message| message.file);
+        assert_eq!(
+            file,
+            Some(TeamsFile {
+                name: "nota.pdf".into(),
+                url: "https://t.sharepoint.com/personal/ana_t/Documents/nota.pdf".into(),
+                image: false,
+            })
+        );
+        let picture = serde_json::json!({
+            "id": "3", "messagetype": "RichText/Html", "from": "https://x/contacts/8:orgid:ana",
+            "content": "<p><img itemtype=\"http://schema.skype.com/AMSImage\" src=\"https://eu-api.asm.skype.com/v1/objects/0-x/views/imgo\"></p>",
+        });
+        assert!(received(&picture).and_then(|message| message.file).is_some_and(|file| file.image));
+        assert_eq!(
+            site_url("https://t-my.sharepoint.com/personal/ann_t_com/Documents/a.pdf"),
+            "https://t-my.sharepoint.com/personal/ann_t_com/"
         );
         let event = serde_json::json!({"id": "1", "messagetype": "ThreadActivity/AddMember"});
         assert_eq!(received(&event), None);

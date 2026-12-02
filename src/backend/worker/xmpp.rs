@@ -569,6 +569,11 @@ fn file_key(chat: &str, id: &str) -> String {
     format!("xmpp_file:{chat}:{id}")
 }
 
+/// A name safe to put a file under, whatever the sender called it.
+pub(super) fn safe_name(name: &str) -> String {
+    file_name(name)
+}
+
 /// The file name at the end of an address, without its query.
 fn file_name(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -584,7 +589,7 @@ fn file_name(url: &str) -> String {
     }
 }
 
-fn media(name: &str, size: u64, path: Option<PathBuf>) -> Media {
+pub(super) fn media(name: &str, size: u64, path: Option<PathBuf>) -> Media {
     Media {
         mime: mime_guess2::from_path(name).first_or_octet_stream().to_string(),
         size,
@@ -597,7 +602,7 @@ fn media(name: &str, size: u64, path: Option<PathBuf>) -> Media {
 }
 
 /// A picture as an image, anything else as a document.
-fn file_content(media: Media, file_name: String, caption: Option<String>) -> Content {
+pub(super) fn file_content(media: Media, file_name: String, caption: Option<String>) -> Content {
     if media.mime.starts_with("image/") {
         Content::Image {
             caption,
