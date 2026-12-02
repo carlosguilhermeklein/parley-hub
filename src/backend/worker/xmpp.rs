@@ -10,10 +10,10 @@ use std::borrow::Cow;
 use std::io;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use sasl::common::{ChannelBinding, Credentials};
 use sha2::{Digest, Sha256};
-use tokio::io::BufStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufStream};
 use tokio::net::TcpStream;
 use tokio_xmpp::connect::ServerConnector;
 use tokio_xmpp::error::{Error as XmppError, ProtocolError};
@@ -24,11 +24,10 @@ use tokio_xmpp::parsers::message::{Id, Lang, Message as XmppMessage, MessageType
 use tokio_xmpp::parsers::presence::{Presence, Type as PresenceType};
 use tokio_xmpp::parsers::roster::Roster;
 use tokio_xmpp::parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
-use tokio_xmpp::parsers::{ns, starttls};
+use tokio_xmpp::parsers::ns;
 use tokio_xmpp::rustls;
 use tokio_xmpp::xmlstream::{
-    FallibleStreamElement, PendingFeaturesRecv, ReadError, StreamHeader, Timeouts, XmppStreamElement,
-    initiate_stream,
+    FallibleStreamElement, PendingFeaturesRecv, StreamHeader, Timeouts, initiate_stream,
 };
 use tokio_xmpp::{Client, Event as XmppEvent, IqRequest, IqResponse, Stanza};
 
@@ -381,7 +380,21 @@ async fn session(
             incoming: Box::new(incoming),
         });
     };
-    let jid = match BareJid::new(account.jid.trim()) {
+    let user = account.jid.trim();
+    // A bare user name, as Spark asks for it, takes the domain the server names.
+    let typed = if user.contains('@') {
+        user.to_owned()
+    } else {
+        let (host, port) = account.address();
+        match discover_domain(&host, port).await {
+            Ok(domain) => format!("{user}@{domain}"),
+            Err(error) => {
+                report(Incoming::Failed(Failure::Network(error.to_string())));
+                return;
+            }
+        }
+    };
+    let jid = match BareJid::new(&typed) {
         Ok(jid) if jid.node().is_some() => jid,
         _ => {
             report(Incoming::Failed(Failure::Network(format!(
@@ -645,37 +658,37 @@ impl ServerConnector for PinnedStartTls {
             from: None,
             id: None,
         };
-        let tcp = BufStream::new(TcpStream::connect((self.host.as_str(), self.port)).await?);
-        let (features, mut stream) = initiate_stream(tcp, ns, header(), timeouts)
-            .await?
-            .recv_features::<FallibleStreamElement>()
-            .await?;
-        if !features.can_starttls() {
+        // The plaintext part is read by hand: Openfire 5.1 sends `<limits/>`
+        // twice before TLS, which tokio-xmpp's strict parser refuses.
+        let mut tcp = TcpStream::connect((self.host.as_str(), self.port)).await?;
+        tcp.write_all(
+            format!(
+                "<?xml version='1.0'?><stream:stream to='{domain}' version='1.0' \
+                 xmlns='{ns}' xmlns:stream='http://etherx.jabber.org/streams'>"
+            )
+            .as_bytes(),
+        )
+        .await?;
+        let features = read_until(&mut tcp, &["</stream:features>"]).await?;
+        if let Some(server) = server_domain(&features)
+            && server != domain
+        {
+            return Err(io::Error::other(format!(
+                "the server's domain is \"{server}\": sign in as name@{server}"
+            ))
+            .into());
+        }
+        if !features.contains("urn:ietf:params:xml:ns:xmpp-tls") {
             return Err(ProtocolError::NoTls.into());
         }
-        stream
-            .send(&XmppStreamElement::Starttls(starttls::Nonza::Request(
-                starttls::Request,
-            )))
+        tcp.write_all(b"<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>")
             .await?;
-        loop {
-            match stream
-                .next()
-                .await
-                .map(|element| element.map(|element| element.into_read_error()).flatten())
-            {
-                Some(Ok(XmppStreamElement::Starttls(starttls::Nonza::Proceed(_)))) => break,
-                Some(Ok(_)) | Some(Err(ReadError::SoftTimeout)) => {}
-                Some(Err(ReadError::HardError(error))) => return Err(error.into()),
-                Some(Err(ReadError::ParseError(error))) => {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, error).into());
-                }
-                None | Some(Err(ReadError::StreamFooterReceived)) => {
-                    return Err(XmppError::Disconnected);
-                }
-            }
+        if !read_until(&mut tcp, &["<proceed", "<failure"])
+            .await?
+            .contains("<proceed")
+        {
+            return Err(ProtocolError::NoTls.into());
         }
-        let tcp = stream.into_inner().into_inner();
         let name = rustls::pki_types::ServerName::try_from(domain.clone())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let tls = tokio_rustls::TlsConnector::from(self.tls.clone())
@@ -686,6 +699,64 @@ impl ServerConnector for PinnedStartTls {
             ChannelBinding::None,
         ))
     }
+}
+
+/// Reads the plaintext stream until one of `markers` has arrived. The server
+/// sends nothing more until we answer, so nothing past the marker is lost.
+async fn read_until(tcp: &mut TcpStream, markers: &[&str]) -> io::Result<String> {
+    const LIMIT: usize = 64 * 1024;
+    let mut data = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        let read = tokio::time::timeout(SIGN_IN_PATIENCE, tcp.read(&mut chunk))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server did not answer"))??;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        data.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&data);
+        if markers.iter().any(|marker| text.contains(marker)) {
+            return Ok(text.into_owned());
+        }
+        if data.len() > LIMIT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the server's answer is too long"));
+        }
+    }
+}
+
+/// Asks the server at `host` for its XMPP domain, without signing in.
+async fn discover_domain(host: &str, port: u16) -> io::Result<String> {
+    if host.is_empty() || host.contains(['\'', '"', '<', '>', '&']) {
+        return Err(io::Error::other(
+            "type the server's address, or the user as name@domain",
+        ));
+    }
+    let mut tcp = tokio::time::timeout(SIGN_IN_PATIENCE, TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server did not answer"))??;
+    tcp.write_all(
+        format!(
+            "<?xml version='1.0'?><stream:stream to='{host}' version='1.0' \
+             xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'>"
+        )
+        .as_bytes(),
+    )
+    .await?;
+    let opening = read_until(&mut tcp, &["<stream:features", "</stream:stream>"]).await?;
+    server_domain(&opening)
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("the server did not name its domain"))
+}
+
+/// The domain the server's stream header names, its XMPP domain.
+fn server_domain(opening: &str) -> Option<&str> {
+    let header = &opening[opening.find("<stream:stream")?..];
+    let header = &header[..header.find('>')?];
+    let start = header.find(" from=")? + " from=".len();
+    let quote = header[start..].chars().next()?;
+    let value = &header[start + 1..];
+    Some(&value[..value.find(quote)?])
 }
 
 /// Accepts exactly the pinned certificate, whatever its name or dates, and
@@ -792,6 +863,15 @@ mod tests {
         assert!(check(&other).is_err());
         assert_eq!(*other.seen.lock().unwrap(), Some(fingerprint(b"certificate")));
         assert!(check(&pinned(None)).is_err());
+    }
+
+    #[test]
+    fn the_server_names_its_domain_in_its_stream_header() {
+        // As Openfire 5.1 answers, `<limits/>` twice included.
+        let opening = "<?xml version=\"1.0\"?><stream:stream xmlns:stream=\"http://etherx.jabber.org/streams\"             from=\"localhost\" id=\"x\" version=\"1.0\"><stream:features><limits/><limits/></stream:features>";
+        assert_eq!(server_domain(opening), Some("localhost"));
+        assert_eq!(server_domain("<stream:stream from='a.b'>"), Some("a.b"));
+        assert_eq!(server_domain("<stream:stream id='x'>"), None);
     }
 
     #[test]

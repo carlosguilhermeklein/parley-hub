@@ -858,8 +858,11 @@ pub struct AccountSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct XmppAccount {
-    /// The bare JID, such as `ana@localhost`.
+    /// The bare JID, such as `ana@localhost`, or only the user name, whose
+    /// domain the server then names.
     pub jid: String,
+    /// Signs in as the person logged in to the computer, as Spark can.
+    pub system_user: bool,
     /// The server to dial; empty dials the JID's domain.
     pub host: String,
     /// 0 is the standard client port, 5222.
@@ -868,11 +871,24 @@ pub struct XmppAccount {
     pub pinned_sha256: Option<String>,
 }
 
+/// The user name of the person logged in to this computer.
+pub fn system_user_name() -> Option<String> {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
 impl XmppAccount {
     /// The host and port to dial.
     pub fn address(&self) -> (String, u16) {
         let host = if self.host.trim().is_empty() {
-            self.jid.rsplit('@').next().unwrap_or_default().trim().to_owned()
+            self.jid
+                .split_once('@')
+                .map_or("", |(_, domain)| domain)
+                .trim()
+                .to_owned()
         } else {
             self.host.trim().to_owned()
         };
@@ -1646,6 +1662,11 @@ mod giphy_tests {
         account.host = " 172.16.0.226 ".into();
         account.port = 5223;
         assert_eq!(account.address(), ("172.16.0.226".to_owned(), 5223));
+        let bare = XmppAccount {
+            jid: "ana".into(),
+            ..XmppAccount::default()
+        };
+        assert_eq!(bare.address(), (String::new(), 5222), "a bare user has no domain to dial");
     }
 
     #[test]

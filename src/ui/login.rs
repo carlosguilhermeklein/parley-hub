@@ -211,6 +211,7 @@ fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
         && app.xmpp_form.host.is_empty()
     {
         app.xmpp_form.jid = saved.jid;
+        app.xmpp_form.system_user = saved.system_user;
         app.xmpp_form.host = saved.host;
         app.xmpp_form.port = if saved.port == 0 {
             String::new()
@@ -233,13 +234,32 @@ fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
             )
         };
         let form = &mut app.accounts[app.active].xmpp_form;
-        field(
-            ui,
-            &gettext(locale, "User"),
-            "nome@servidor",
-            &mut form.jid,
-            false,
-        );
+        let system_user = crate::settings::system_user_name();
+        ui.horizontal(|ui| {
+            let toggle = super::widgets::switch(ui, &palette, &mut form.system_user);
+            theme::reveal_focus(&toggle);
+            theme::text(
+                ui,
+                gettext(locale, "Use the Windows user"),
+                theme::regular(13.5),
+                palette.text,
+            );
+        });
+        if form.system_user {
+            // The computer's user, shown but not editable.
+            let mut shown = system_user.clone().unwrap_or_default();
+            ui.add_enabled_ui(false, |ui| {
+                field(ui, &gettext(locale, "User"), "", &mut shown, false)
+            });
+        } else {
+            field(
+                ui,
+                &gettext(locale, "User"),
+                "nome (ou nome@dominio)",
+                &mut form.jid,
+                false,
+            );
+        }
         field(
             ui,
             &gettext(locale, "Server address (empty uses the user's server)"),
@@ -264,7 +284,12 @@ fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
         theme::paragraph(ui, shown, theme::regular(13.5), palette.danger);
         ui.add_space(4.0);
     }
-    let ready = !app.xmpp_form.jid.trim().is_empty() && !app.xmpp_form.password.is_empty();
+    let has_user = if app.xmpp_form.system_user {
+        crate::settings::system_user_name().is_some()
+    } else {
+        !app.xmpp_form.jid.trim().is_empty()
+    };
+    let ready = has_user && !app.xmpp_form.password.is_empty();
     if let Some(sha256) = app.xmpp_certificate.clone() {
         theme::icon(ui, Icon::CircleAlert, 24.0, palette.warning);
         theme::paragraph(

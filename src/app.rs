@@ -2091,8 +2091,14 @@ impl App {
     /// Signs the Openfire/Spark account on screen in with what its form holds.
     fn xmpp_sign_in(&mut self, trust: bool) {
         let form = &self.account().xmpp_form;
+        let jid = if form.system_user {
+            crate::settings::system_user_name().unwrap_or_default()
+        } else {
+            form.jid.trim().to_owned()
+        };
         let mut account = crate::settings::XmppAccount {
-            jid: form.jid.trim().to_owned(),
+            jid,
+            system_user: form.system_user,
             host: form.host.trim().to_owned(),
             port: form.port.trim().parse().unwrap_or(0),
             pinned_sha256: self

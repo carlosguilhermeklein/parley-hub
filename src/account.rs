@@ -23,6 +23,7 @@ use crate::settings::AccountSettings;
 #[derive(Default)]
 pub struct XmppForm {
     pub jid: String,
+    pub system_user: bool,
     pub host: String,
     pub port: String,
     pub password: String,
