@@ -7,7 +7,7 @@
 //! What it hears comes back to the worker as `Command::XmppIncoming`.
 
 use std::borrow::Cow;
-use std::io;
+use std::io::{self, Read};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use futures::StreamExt;
@@ -18,7 +18,11 @@ use tokio::net::TcpStream;
 use tokio_xmpp::connect::ServerConnector;
 use tokio_xmpp::error::{Error as XmppError, ProtocolError};
 use tokio_xmpp::jid::{BareJid, Jid};
+use tokio_xmpp::minidom::Element;
 use tokio_xmpp::parsers::delay::Delay;
+use tokio_xmpp::parsers::disco::{DiscoInfoQuery, DiscoInfoResult, DiscoItemsQuery, DiscoItemsResult};
+use tokio_xmpp::parsers::http_upload::{SlotRequest, SlotResult};
+use tokio_xmpp::parsers::oob::Oob;
 use tokio_xmpp::parsers::iq::Iq;
 use tokio_xmpp::parsers::message::{Id, Lang, Message as XmppMessage, MessageType};
 use tokio_xmpp::parsers::presence::{Presence, Type as PresenceType};
@@ -52,6 +56,8 @@ pub(super) struct State {
     out: Option<mpsc::UnboundedSender<Out>>,
     /// A password typed into the sign-in form, saved once it has signed in.
     unsaved_password: Option<String>,
+    /// The server's HTTP File Upload service, once found.
+    upload: Option<String>,
 }
 
 impl State {
@@ -70,6 +76,12 @@ enum Out {
         chat: ChatId,
         id: String,
     },
+    /// An IQ request; its answer's payload, or why there is none, goes to `reply`.
+    Iq {
+        to: Jid,
+        request: IqRequest,
+        reply: tokio::sync::oneshot::Sender<Result<Option<Element>, String>>,
+    },
     End,
 }
 
@@ -87,8 +99,12 @@ pub enum Incoming {
         id: String,
         body: String,
         timestamp: i64,
+        /// A file's address, sent the XEP-0066 way.
+        file: Option<String>,
     },
     Presence { id: String, online: bool },
+    /// The server's HTTP File Upload service, if it has one.
+    UploadService(Option<String>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -193,6 +209,51 @@ impl Worker {
                 }
             }
             Command::SendText { chat, text, .. } => self.xmpp_send_text(chat, text),
+            Command::SendFiles {
+                chat,
+                paths,
+                caption,
+                ..
+            } => self.xmpp_send_files(chat, paths, caption),
+            Command::SendImage {
+                chat,
+                width,
+                height,
+                rgba,
+                caption,
+                ..
+            } => {
+                // A pasted picture goes up as a PNG file.
+                let path = self.dirs.media_cache_dir().join(format!("pasted-{}.png", new_id()));
+                let saved = std::fs::create_dir_all(self.dirs.media_cache_dir())
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        image::RgbaImage::from_raw(width, height, rgba)
+                            .ok_or_else(|| "the pasted picture is damaged".to_owned())?
+                            .save(&path)
+                            .map_err(|error| error.to_string())
+                    });
+                match saved {
+                    Ok(()) => self.xmpp_send_files(chat, vec![path], caption),
+                    Err(error) => self.emit(Event::Error(format!("Not sent: {error}"))),
+                }
+            }
+            Command::Download {
+                manual,
+                card,
+                chat,
+                message,
+            } => match self.archive.meta(&file_key(&chat, &message)).ok().flatten() {
+                Some(url) => self.xmpp_download(chat, message, card, url, manual),
+                None => {
+                    return Some(Command::Download {
+                        manual,
+                        card,
+                        chat,
+                        message,
+                    });
+                }
+            },
             Command::Reconnect | Command::Relink => self.start_xmpp(),
             Command::Unlink => {
                 self.stop_xmpp();
@@ -204,11 +265,12 @@ impl Worker {
                 self.forget_xmpp_password();
                 self.emit(Event::AccountRemoved);
             }
-            // No server history yet: what is here is all there is.
+            // There is no phone to ask: what is here is all there is, and an
+            // answer that is not silent stops the window from asking again.
             Command::FetchOlder { chat, .. } => self.emit(Event::OlderFetched {
                 chat,
                 more: false,
-                silent: true,
+                silent: false,
             }),
             Command::MarkRead { chat, .. } => {
                 let _ = self.archive.mark_read(&chat);
@@ -234,6 +296,7 @@ impl Worker {
                 for key in ["me_pn", "me_name"] {
                     let _ = self.archive.set_meta(key, &jid);
                 }
+                self.find_upload_service(&jid);
                 self.me_pn = Some(jid.clone());
                 self.me_name = Some(jid);
                 self.emit(self.me_event());
@@ -289,7 +352,18 @@ impl Worker {
                 id,
                 body,
                 timestamp,
+                file,
             } => {
+                let content = match file {
+                    Some(url) => {
+                        let _ = self.archive.set_meta(&file_key(&chat, &id), &url);
+                        let name = file_name(&url);
+                        // A body that only repeats the address says nothing more.
+                        let caption = Some(body).filter(|body| body.trim() != url && !body.trim().is_empty());
+                        file_content(media(&name, 0, None), name, caption)
+                    }
+                    None => Content::text(body),
+                };
                 let message = Message {
                     id,
                     chat: chat.clone(),
@@ -298,7 +372,7 @@ impl Worker {
                     from_me: false,
                     timestamp,
                     history_order: None,
-                    content: Content::text(body),
+                    content,
                     status: Delivery::None,
                     delivered_at: None,
                     read_at: None,
@@ -310,6 +384,11 @@ impl Worker {
                     thumbnail: None,
                 };
                 self.store_message(message, None, None);
+            }
+            Incoming::UploadService(service) => {
+                if let Some(state) = self.xmpp.as_mut() {
+                    state.upload = service;
+                }
             }
             Incoming::Presence { id, online } => self.emit(Event::Presence {
                 id,
@@ -355,6 +434,289 @@ impl Worker {
             chat,
             id,
         });
+    }
+}
+
+impl Worker {
+    /// Looks for the server's HTTP File Upload service in the background.
+    fn find_upload_service(&self, jid: &str) {
+        let Some(state) = &self.xmpp else {
+            return;
+        };
+        let (Some(out), Ok(domain)) = (state.out.clone(), BareJid::new(jid)) else {
+            return;
+        };
+        let domain = Jid::from(domain.domain().to_owned());
+        let commands = self.commands.clone();
+        let generation = state.generation;
+        tokio::spawn(async move {
+            let service = upload_service(&out, domain).await;
+            if service.is_none() {
+                log::info!("xmpp: the server offers no HTTP File Upload");
+            }
+            let _ = commands.send(Command::XmppIncoming {
+                generation,
+                incoming: Box::new(Incoming::UploadService(service)),
+            });
+        });
+    }
+
+    /// Files each path as a message and sends it through the server's HTTP
+    /// File Upload, the caption first as its own text.
+    fn xmpp_send_files(&mut self, chat: ChatId, paths: Vec<PathBuf>, caption: Option<String>) {
+        let state = self.xmpp.as_ref();
+        let out = state.and_then(|state| state.out.clone());
+        let service = state.and_then(|state| state.upload.clone());
+        let (Some(out), Ok(to)) = (out, BareJid::new(&chat)) else {
+            self.refuse(chat, None, Unsent::Text(String::new()), Refusal::Offline);
+            return;
+        };
+        let Some(service) = service else {
+            self.emit(Event::Error(
+                "Not sent: this Openfire server does not offer file upload".to_owned(),
+            ));
+            return;
+        };
+        if let Some(caption) = caption.filter(|caption| !caption.trim().is_empty()) {
+            self.xmpp_send_text(chat.clone(), caption);
+        }
+        for path in paths {
+            let id = new_id();
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".to_owned());
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            let row = Message {
+                id: id.clone(),
+                chat: chat.clone(),
+                sender: self.me(),
+                sender_name: None,
+                from_me: true,
+                timestamp: crate::util::now(),
+                history_order: None,
+                content: file_content(media(&name, size, Some(path.clone())), name.clone(), None),
+                status: Delivery::Pending,
+                delivered_at: None,
+                read_at: None,
+                quoted: None,
+                reactions: Vec::new(),
+                edited: false,
+                mentions: Vec::new(),
+                forwarded: false,
+                thumbnail: None,
+            };
+            self.store_message(row, None, None);
+            self.awaiting_ack.remove(&id);
+            tokio::spawn(upload(
+                out.clone(),
+                self.commands.clone(),
+                service.clone(),
+                Jid::from(to.clone()),
+                chat.clone(),
+                id,
+                path,
+                name,
+            ));
+        }
+    }
+
+    /// Fetches a file a contact sent into the media cache.
+    fn xmpp_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        card: Option<usize>,
+        url: String,
+        manual: bool,
+    ) {
+        let dir = self.dirs.media_cache_dir();
+        let path = dir.join(format!("{id}-{}", file_name(&url)));
+        let commands = self.commands.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = (|| {
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                let response = ureq::get(&url).call().map_err(|error| error.to_string())?;
+                // Automatic downloads stop at the limit WhatsApp's follow.
+                let limit = if manual {
+                    u64::MAX
+                } else {
+                    crate::model::ATTACHMENT_DOWNLOAD_LIMIT
+                };
+                let mut body = response.into_body().into_reader().take(limit);
+                let mut file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+                let copied =
+                    std::io::copy(&mut body, &mut file).map_err(|error| error.to_string())?;
+                if copied == limit {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err("too large to download automatically".to_owned());
+                }
+                Ok(path)
+            })();
+            let _ = commands.send(Command::Downloaded {
+                card,
+                chat,
+                id,
+                result,
+            });
+        });
+    }
+}
+
+/// The archive meta key holding the address of a file a message carries.
+fn file_key(chat: &str, id: &str) -> String {
+    format!("xmpp_file:{chat}:{id}")
+}
+
+/// The file name at the end of an address, without its query.
+fn file_name(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let name: String = name
+        .chars()
+        .filter(|ch| !matches!(ch, '\\' | ':' | '*' | '"' | '<' | '>' | '|'))
+        .collect();
+    if name.trim().is_empty() {
+        "file".to_owned()
+    } else {
+        name
+    }
+}
+
+fn media(name: &str, size: u64, path: Option<PathBuf>) -> Media {
+    Media {
+        mime: mime_guess2::from_path(name).first_or_octet_stream().to_string(),
+        size,
+        width: None,
+        height: None,
+        album: None,
+        path,
+        state: Default::default(),
+    }
+}
+
+/// A picture as an image, anything else as a document.
+fn file_content(media: Media, file_name: String, caption: Option<String>) -> Content {
+    if media.mime.starts_with("image/") {
+        Content::Image {
+            caption,
+            media,
+            motion: None,
+        }
+    } else {
+        Content::Document {
+            media,
+            file_name,
+            caption,
+            pages: None,
+        }
+    }
+}
+
+/// Asks through a session and waits for the answer.
+async fn ask(
+    out: &mpsc::UnboundedSender<Out>,
+    to: Jid,
+    request: IqRequest,
+) -> Result<Option<Element>, String> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    out.send(Out::Iq { to, request, reply })
+        .map_err(|_| "no connection to the server".to_owned())?;
+    answer
+        .await
+        .map_err(|_| "no connection to the server".to_owned())?
+}
+
+/// The first service the server lists that takes HTTP File Upload.
+async fn upload_service(out: &mpsc::UnboundedSender<Out>, domain: Jid) -> Option<String> {
+    let items = ask(out, domain, IqRequest::Get(DiscoItemsQuery { node: None, rsm: None }.into()))
+        .await
+        .ok()??;
+    for item in DiscoItemsResult::try_from(items).ok()?.items {
+        let Ok(Some(info)) = ask(
+            out,
+            item.jid.clone(),
+            IqRequest::Get(DiscoInfoQuery { node: None }.into()),
+        )
+        .await
+        else {
+            continue;
+        };
+        if DiscoInfoResult::try_from(info).is_ok_and(|info| info.features.contains(ns::HTTP_UPLOAD)) {
+            return Some(item.jid.to_string());
+        }
+    }
+    None
+}
+
+/// Uploads one file and sends its address, settling the filed message.
+#[expect(clippy::too_many_arguments)]
+async fn upload(
+    out: mpsc::UnboundedSender<Out>,
+    commands: mpsc::UnboundedSender<Command>,
+    service: String,
+    to: Jid,
+    chat: ChatId,
+    id: String,
+    path: PathBuf,
+    name: String,
+) {
+    let uploaded = async {
+        // shortcut: the file is read whole; Openfire's upload limit is 50 MB, stream it if that grows.
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let mime = mime_guess2::from_path(&path).first_or_octet_stream().to_string();
+        let service = Jid::new(&service).map_err(|error| error.to_string())?;
+        let request = SlotRequest {
+            filename: name,
+            size: bytes.len() as u64,
+            content_type: Some(mime.clone()),
+        };
+        let slot = ask(&out, service, IqRequest::Get(request.into()))
+            .await?
+            .ok_or_else(|| "the server gave no upload slot".to_owned())?;
+        let slot = SlotResult::try_from(slot).map_err(|error| error.to_string())?;
+        let address = slot.get.url.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut request = ureq::put(slot.put.url.as_str()).header("Content-Type", mime.as_str());
+            for header in &slot.put.headers {
+                request = request.header(header.name.as_str(), header.value.as_str());
+            }
+            request
+                .send(&bytes[..])
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        Ok::<String, String>(address)
+    }
+    .await;
+    match uploaded {
+        Ok(address) => {
+            // The address is the body as well, so clients without XEP-0066 show a link.
+            let mut stanza = XmppMessage::chat(Some(to))
+                .with_body(Lang::new(), address.clone())
+                .with_payload(Oob {
+                    url: address,
+                    desc: None,
+                });
+            stanza.id = Some(Id(id.clone()));
+            let _ = out.send(Out::Send {
+                stanza: stanza.into(),
+                chat,
+                id,
+            });
+        }
+        Err(error) => {
+            let _ = commands.send(Command::Sent {
+                chat,
+                id,
+                error: Some(error),
+            });
+        }
     }
 }
 
@@ -490,6 +852,22 @@ async fn session(
                     };
                     let _ = commands.send(Command::Sent { chat, id, error });
                 }
+                Some(Out::Iq { to, request, reply }) => {
+                    let answer = client.send_iq(Some(to), request).await;
+                    tokio::spawn(async move {
+                        let answer = match answer.await {
+                            Ok(IqResponse::Result(payload)) => Ok(payload),
+                            Ok(IqResponse::Error(error)) => Err(error
+                                .texts
+                                .values()
+                                .next()
+                                .cloned()
+                                .unwrap_or_else(|| format!("{:?}", error.defined_condition))),
+                            Err(error) => Err(format!("{error:?}")),
+                        };
+                        let _ = reply.send(answer);
+                    });
+                }
                 Some(Out::End) | None => {
                     let _ = client.send_end().await;
                     break;
@@ -507,8 +885,17 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming)) -> Option<Stanza> {
                 return None;
             }
             let chat = message.from.as_ref()?.to_bare().to_string();
-            let (_, body) = message.get_best_body_cloned(Vec::new())?;
-            if body.trim().is_empty() {
+            let file = message
+                .extract_payload::<Oob>()
+                .ok()
+                .flatten()
+                .map(|oob| oob.url)
+                .filter(|url| url.starts_with("http://") || url.starts_with("https://"));
+            let body = message
+                .get_best_body_cloned(Vec::new())
+                .map(|(_, body)| body)
+                .unwrap_or_default();
+            if body.trim().is_empty() && file.is_none() {
                 return None;
             }
             // Messages kept while this account was offline carry when they were sent.
@@ -528,6 +915,7 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming)) -> Option<Stanza> {
                 id,
                 body,
                 timestamp,
+                file,
             });
             None
         }
@@ -885,6 +1273,40 @@ mod tests {
         assert!(check(&other).is_err());
         assert_eq!(*other.seen.lock().unwrap(), Some(fingerprint(b"certificate")));
         assert!(check(&pinned(None)).is_err());
+    }
+
+    #[test]
+    fn a_sent_file_is_named_by_its_address_and_filed_by_its_kind() {
+        assert_eq!(
+            file_name("http://172.16.0.1:7070/httpfileupload/abc/relat%C3%B3rio.pdf?x=1"),
+            "relat%C3%B3rio.pdf"
+        );
+        assert_eq!(file_name("http://host/"), "file");
+        assert!(matches!(
+            file_content(media("foto.png", 0, None), "foto.png".into(), None),
+            Content::Image { .. }
+        ));
+        assert!(matches!(
+            file_content(media("nota.pdf", 0, None), "nota.pdf".into(), None),
+            Content::Document { .. }
+        ));
+    }
+
+    #[test]
+    fn a_file_link_arrives_as_a_file() {
+        let mut message = XmppMessage::chat(None)
+            .with_body(Lang::new(), "http://host/a.pdf".into())
+            .with_payload(Oob {
+                url: "http://host/a.pdf".into(),
+                desc: None,
+            });
+        message.from = Some(Jid::new("ana@localhost/Spark").unwrap());
+        let heard = std::cell::RefCell::new(Vec::new());
+        received(message.into(), &|incoming| heard.borrow_mut().push(incoming));
+        assert!(matches!(
+            heard.into_inner().as_slice(),
+            [Incoming::Message { file: Some(url), .. }] if url == "http://host/a.pdf"
+        ));
     }
 
     #[test]
