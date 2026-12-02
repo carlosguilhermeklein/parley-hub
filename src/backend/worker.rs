@@ -65,6 +65,7 @@ mod sticker_pace;
 mod stickers;
 #[cfg(test)]
 mod write_batching;
+pub(crate) mod teams;
 pub(crate) mod xmpp;
 
 use super::{
@@ -892,6 +893,7 @@ pub async fn run(
     mut inbox: mpsc::UnboundedReceiver<Command>,
     waker: Waker,
     xmpp: Option<crate::settings::XmppAccount>,
+    teams: bool,
 ) {
     let archive = loop {
         let path = dirs.archive_db();
@@ -942,8 +944,9 @@ pub async fn run(
         .flatten()
         .as_deref()
         == Some("complete")
-        // No WhatsApp sync will confirm an Openfire/Spark account's chats.
-        || xmpp.is_some();
+        // No WhatsApp sync will confirm another network's chats.
+        || xmpp.is_some()
+        || teams;
     // Only an archive filled before lock state was mirrored needs its lock
     // state rebuilt from a snapshot; a new link receives it with the first sync.
     let privacy_snapshot =
@@ -1031,6 +1034,7 @@ pub async fn run(
         archive,
         client: None,
         xmpp: xmpp.map(xmpp::State::new),
+        teams: teams.then(teams::State::default),
         handle: None,
         call: None,
         phone_only_calls: Vec::new(),
@@ -1142,6 +1146,8 @@ pub async fn run(
     discard_attachment_staging(&worker.dirs.saved_sticker_dir());
     if worker.xmpp.is_some() {
         worker.start_xmpp();
+    } else if worker.teams.is_some() {
+        worker.start_teams();
     } else {
         worker.start_bot().await;
     }
@@ -1252,6 +1258,7 @@ pub async fn run(
     worker.stop_chat_export().await;
     worker.shutdown_call().await;
     worker.stop_xmpp();
+    worker.stop_teams();
     worker.stop_bot().await;
 }
 
@@ -1597,6 +1604,8 @@ struct Worker {
     client: Option<Arc<Client>>,
     /// Set for an Openfire/Spark account, which never starts WhatsApp.
     xmpp: Option<xmpp::State>,
+    /// Set for a Microsoft Teams account, which never starts WhatsApp.
+    teams: Option<teams::State>,
     handle: Option<BotHandle>,
     wa_sender: mpsc::UnboundedSender<RuntimeEvent>,
     me_pn: Option<String>,
@@ -7412,6 +7421,11 @@ impl Worker {
                 Some(command) => command,
                 None => return,
             }
+        } else if self.teams.is_some() {
+            match self.teams_command(command) {
+                Some(command) => command,
+                None => return,
+            }
         } else {
             command
         };
@@ -7463,7 +7477,9 @@ impl Worker {
         }
         match command {
             // Only an Openfire/Spark account's worker takes these, before here.
-            Command::XmppLogin { .. } | Command::XmppIncoming { .. } => {}
+            Command::XmppLogin { .. }
+            | Command::XmppIncoming { .. }
+            | Command::TeamsIncoming { .. } => {}
             Command::FetchBlocklist => self.fetch_blocklist(),
             Command::SetBlocked { chat, blocked } => self.set_blocked(chat, blocked),
             Command::BlocklistFetched { generation, result } => {
@@ -20729,6 +20745,7 @@ mod receipt_tests {
             archive: Archive::in_memory().expect("archive"),
             client: None,
             xmpp: None,
+            teams: None,
             handle: None,
             call: None,
             phone_only_calls: Vec::new(),

@@ -311,7 +311,12 @@ impl Account {
             AccountSettings::default()
         };
         resolve_wallpaper_path(&dirs, &mut settings);
-        let backend = Backend::spawn(dirs.clone(), waker.clone(), settings.xmpp.clone());
+        let backend = Backend::spawn(
+            dirs.clone(),
+            waker.clone(),
+            settings.xmpp.clone(),
+            settings.teams,
+        );
         Ok(Self::new(id, dirs, settings, backend))
     }
 
@@ -337,6 +342,17 @@ impl Account {
     /// Whether this is an Openfire/Spark account rather than a WhatsApp number.
     pub fn is_xmpp(&self) -> bool {
         self.settings.xmpp.is_some()
+    }
+
+    /// Whether this is a Microsoft Teams account rather than a WhatsApp number.
+    pub fn is_teams(&self) -> bool {
+        self.settings.teams
+    }
+
+    /// A Teams account whose session ended before it signed in, which the
+    /// sign-in card offers to try again.
+    pub fn teams_needs_sign_in(&self) -> bool {
+        self.settings.teams && matches!(self.link, LinkStatus::Failed(_))
     }
 
     /// An Openfire/Spark account waiting on its sign-in form, chats or not:

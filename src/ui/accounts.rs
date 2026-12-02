@@ -34,10 +34,10 @@ pub fn avatar_button(app: &mut App, ui: &mut egui::Ui, size: f32) -> egui::Respo
     let name = app.me_name.clone().unwrap_or_else(|| "You".to_owned());
     let picture = app.avatar(&me);
     let label = gettext(app.locale, "Switch account");
-    let xmpp = app.is_xmpp();
+    let logo = account_logo(app.is_xmpp(), app.is_teams(), picture.is_some());
     let response = ui
         .push_id(button_id(), |ui| {
-            clickable_account(ui, &palette, &name, &me, size, picture.as_deref(), xmpp, &label)
+            clickable_account(ui, &palette, &name, &me, size, picture.as_deref(), logo, &label)
         })
         .inner;
     #[cfg(any(test, feature = "demo"))]
@@ -88,11 +88,33 @@ fn wheel_step(app: &App, ui: &egui::Ui, response: &egui::Response) -> Option<i8>
     (delta != 0.0).then_some(if delta < 0.0 { 1 } else { -1 })
 }
 
-/// Spark's logo, which an Openfire/Spark account shows for its picture.
-const SPARK_LOGO: &[u8] = include_bytes!("../../packaging/icons/spark-account.png");
+/// A network's logo, drawn where an account has no picture of its own.
+type Logo = (&'static str, &'static [u8]);
 
-/// An account's round picture: Spark's logo for an Openfire/Spark account,
-/// else its profile picture or initials.
+/// Spark's logo: an Openfire/Spark account always shows it.
+const SPARK_LOGO: Logo = (
+    "bytes://spark-account.png",
+    include_bytes!("../../packaging/icons/spark-account.png"),
+);
+/// Teams' logo, for a Teams account without a profile photo.
+const TEAMS_LOGO: Logo = (
+    "bytes://teams-account.png",
+    include_bytes!("../../packaging/icons/teams-account.png"),
+);
+
+/// The logo an account shows instead of its picture, if any.
+fn account_logo(xmpp: bool, teams: bool, has_picture: bool) -> Option<Logo> {
+    if xmpp {
+        Some(SPARK_LOGO)
+    } else if teams && !has_picture {
+        Some(TEAMS_LOGO)
+    } else {
+        None
+    }
+}
+
+/// An account's round picture: its network's logo when it has one, else its
+/// profile picture or initials.
 #[expect(clippy::too_many_arguments)]
 fn paint_account(
     ui: &egui::Ui,
@@ -101,10 +123,10 @@ fn paint_account(
     name: &str,
     id: &str,
     picture: Option<&std::path::Path>,
-    xmpp: bool,
+    logo: Option<Logo>,
 ) {
-    if xmpp {
-        egui::Image::from_bytes("bytes://spark-account.png", SPARK_LOGO)
+    if let Some((uri, bytes)) = logo {
+        egui::Image::from_bytes(uri, bytes)
             .corner_radius(rect.width() / 2.0)
             .paint_at(ui, rect);
     } else {
@@ -122,10 +144,10 @@ fn clickable_account(
     id: &str,
     size: f32,
     picture: Option<&std::path::Path>,
-    xmpp: bool,
+    logo: Option<Logo>,
     label: &str,
 ) -> egui::Response {
-    if !xmpp {
+    if logo.is_none() {
         return widgets::clickable_avatar(ui, palette, name, id, size, picture, label);
     }
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -133,7 +155,7 @@ fn clickable_account(
     theme::focus_outline(ui, response.id, rect, size / 2.0);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
-        paint_account(ui, palette, rect, name, id, picture, xmpp);
+        paint_account(ui, palette, rect, name, id, picture, logo);
     }
     response
 }
@@ -160,11 +182,11 @@ pub fn account_circles(app: &mut App, ui: &mut egui::Ui, size: f32) {
         let label = account.display_label(locale);
         let me = account.me.clone().unwrap_or_default();
         let picture = (!me.is_empty()).then(|| account.avatar(&me)).flatten();
-        let xmpp = account.is_xmpp();
+        let logo = account_logo(account.is_xmpp(), account.is_teams(), picture.is_some());
         let unread = account.unread_chat_count() > 0;
         let response = ui
             .push_id(("account-circle", id.as_str()), |ui| {
-                clickable_account(ui, &palette, &label, &me, size, picture.as_deref(), xmpp, &label)
+                clickable_account(ui, &palette, &label, &me, size, picture.as_deref(), logo, &label)
             })
             .inner;
         if unread {
@@ -221,6 +243,14 @@ pub fn add_button(app: &mut App, ui: &mut egui::Ui, size: f32) {
             ) {
                 app.actions.push(Action::AddXmppAccount);
             }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Microsoft Teams account"),
+            ) {
+                app.actions.push(Action::AddTeamsAccount);
+            }
         });
 }
 
@@ -235,8 +265,8 @@ struct Entry {
     current: bool,
     /// Whether this account's desktop notifications are off.
     muted: bool,
-    /// An Openfire/Spark account, drawn with Spark's logo.
-    xmpp: bool,
+    /// The network logo drawn instead of the picture, if any.
+    logo: Option<Logo>,
 }
 
 fn entries(app: &mut App) -> Vec<Entry> {
@@ -261,11 +291,11 @@ fn entries(app: &mut App) -> Vec<Entry> {
                 name,
                 detail,
                 me,
+                logo: account_logo(account.is_xmpp(), account.is_teams(), picture.is_some()),
                 picture,
                 unread: account.unread_chat_count(),
                 current: index == active,
                 muted: !account.settings.notifications,
-                xmpp: account.is_xmpp(),
             }
         })
         .collect()
@@ -318,6 +348,14 @@ fn menu(app: &mut App, button: &egui::Response) {
                 &gettext(app.locale, "Add Openfire / Spark account"),
             ) {
                 app.actions.push(Action::AddXmppAccount);
+            }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Microsoft Teams account"),
+            ) {
+                app.actions.push(Action::AddTeamsAccount);
             }
         });
 }
@@ -389,7 +427,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
                 &entry.me
             },
             entry.picture.as_deref(),
-            entry.xmpp,
+            entry.logo,
         );
         if entry.muted || ui.rect_contains_pointer(rect) || bell.has_focus() {
             if bell.hovered() {

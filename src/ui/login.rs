@@ -9,6 +9,16 @@ use crate::qr::Qr;
 use crate::theme::{self, Icon};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.is_teams() {
+        card(
+            app,
+            ui,
+            "login",
+            &crate::i18n::gettext(app.locale, "Sign in to Microsoft Teams."),
+            teams_body,
+        );
+        return;
+    }
     if app.account().settings.xmpp.is_some() {
         card(
             app,
@@ -197,6 +207,38 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         theme::regular(11.5),
         palette.dim,
     );
+}
+
+/// The Teams card: the sign-in happens in Microsoft's own window, which the
+/// account opens by itself; this says so, and offers to try again.
+fn teams_body(app: &mut App, ui: &mut egui::Ui) {
+    use crate::i18n::gettext;
+    let palette = app.palette;
+    let locale = app.locale;
+    match app.link.clone() {
+        LinkStatus::Failed(message) => {
+            theme::icon(ui, Icon::CircleAlert, 28.0, palette.danger);
+            theme::paragraph(ui, message, theme::regular(13.5), palette.danger);
+            ui.add_space(8.0);
+            if theme::pill_button(ui, &palette, &gettext(locale, "Try again"), true).clicked() {
+                app.actions.push(Action::Reconnect);
+            }
+        }
+        LinkStatus::Connected => busy(ui, palette.accent, &gettext(locale, "Loading your chats…")),
+        _ => {
+            busy(ui, palette.accent, &gettext(locale, "Connecting to Teams…"));
+            theme::paragraph(
+                ui,
+                gettext(
+                    locale,
+                    "If Microsoft asks you to sign in, a window opens for it. Sign in there with your work account.",
+                ),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+        }
+    }
+    super::accounts::login_choices(app, ui);
 }
 
 /// The Openfire/Spark sign-in form: user, server, port and password, and the

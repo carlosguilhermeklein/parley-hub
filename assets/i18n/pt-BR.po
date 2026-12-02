@@ -4239,3 +4239,27 @@ msgstr "online"
 #: src/ui/contacts.rs
 msgid "offline"
 msgstr "offline"
+
+#: src/ui/login.rs
+msgid "Sign in to Microsoft Teams."
+msgstr "Entre no Microsoft Teams."
+
+#: src/ui/login.rs
+msgid "Loading your chats…"
+msgstr "Carregando suas conversas…"
+
+#: src/ui/login.rs
+msgid "Connecting to Teams…"
+msgstr "Conectando ao Teams…"
+
+#: src/ui/login.rs
+msgid ""
+"If Microsoft asks you to sign in, a window opens for it. Sign in there with "
+"your work account."
+msgstr ""
+"Se a Microsoft pedir login, uma janela se abre para isso. Entre nela com sua "
+"conta de trabalho."
+
+#: src/ui/accounts.rs
+msgid "Add Microsoft Teams account"
+msgstr "Adicionar conta Microsoft Teams"

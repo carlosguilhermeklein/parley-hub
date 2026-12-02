@@ -326,6 +326,14 @@ impl Conversation {
     }
 }
 
+/// The network an added account signs in to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewAccount {
+    WhatsApp,
+    Xmpp,
+    Teams,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Presence {
     pub online: bool,
@@ -2120,14 +2128,15 @@ impl App {
             .send(Command::XmppLogin { account, password });
     }
 
-    /// `xmpp` adds an Openfire/Spark user rather than a WhatsApp number.
-    fn add_account(&mut self, xmpp: bool) {
+    /// Adds an account of `kind` beside the ones here.
+    fn add_account(&mut self, kind: NewAccount) {
         let id = self.roster.allocate();
-        if xmpp {
+        if kind != NewAccount::WhatsApp {
             // The kind is read when the account starts, so it is on disk first.
             let dirs = self.dirs.account(&id);
             let settings = crate::settings::AccountSettings {
-                xmpp: Some(crate::settings::XmppAccount::default()),
+                xmpp: (kind == NewAccount::Xmpp).then(crate::settings::XmppAccount::default),
+                teams: kind == NewAccount::Teams,
                 ..crate::settings::AccountSettings::default()
             };
             if let Err(error) = dirs.ensure().and_then(|()| settings.save(&dirs.settings_file())) {
@@ -10175,8 +10184,9 @@ impl App {
             Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::SwitchAccount(id) => self.switch_account(&id),
             Action::CycleAccount(step) => self.cycle_account(step, Instant::now()),
-            Action::AddAccount => self.add_account(false),
-            Action::AddXmppAccount => self.add_account(true),
+            Action::AddAccount => self.add_account(NewAccount::WhatsApp),
+            Action::AddXmppAccount => self.add_account(NewAccount::Xmpp),
+            Action::AddTeamsAccount => self.add_account(NewAccount::Teams),
             Action::XmppSignIn { trust } => self.xmpp_sign_in(trust),
             Action::CancelAddAccount => {
                 // Back to the account the window showed before; leaving an

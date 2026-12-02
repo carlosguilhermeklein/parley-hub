@@ -101,7 +101,7 @@ mod tests {
     fn backend_waits_for_window_acknowledgement_before_touching_storage() {
         let directory = tempfile::tempdir().unwrap();
         let dirs = crate::paths::AppDirs::under(directory.path());
-        let mut backend = super::Backend::spawn(dirs.as_account(), super::Waker::default(), None);
+        let mut backend = super::Backend::spawn(dirs.as_account(), super::Waker::default(), None, false);
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
         // Closing before a first frame must cancel startup without connecting
@@ -1052,6 +1052,11 @@ pub enum Command {
         generation: u64,
         incoming: Box<worker::xmpp::Incoming>,
     },
+    /// What a Teams session reported; `generation` names the session.
+    TeamsIncoming {
+        generation: u64,
+        incoming: Box<worker::teams::Incoming>,
+    },
     /// Whether the person is looking at ZapFast. While they are not, the
     /// linked phone keeps receiving push notifications.
     SetOnline(bool),
@@ -1834,6 +1839,7 @@ impl Backend {
         dirs: AccountDirs,
         waker: Waker,
         xmpp: Option<crate::settings::XmppAccount>,
+        teams: bool,
     ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
@@ -1850,7 +1856,7 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, event_tx, worker_commands, command_rx, waker, xmpp)
+                        worker::run(dirs, event_tx, worker_commands, command_rx, waker, xmpp, teams)
                             .await;
                     }
                 });

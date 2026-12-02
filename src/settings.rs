@@ -851,6 +851,8 @@ pub struct AccountSettings {
     pub attendant_name: String,
     /// Set for an Openfire/Spark account; `None` is a WhatsApp number.
     pub xmpp: Option<XmppAccount>,
+    /// A Microsoft Teams account rather than a WhatsApp number.
+    pub teams: bool,
 }
 
 /// Where an Openfire/Spark account signs in. The password lives in the OS
@@ -913,6 +915,7 @@ impl Default for AccountSettings {
             attendant_enabled: false,
             attendant_name: String::new(),
             xmpp: None,
+            teams: false,
         }
     }
 }
@@ -963,6 +966,7 @@ impl AccountSettings {
             attendant_enabled: false,
             attendant_name: String::new(),
             xmpp: None,
+            teams: false,
         }
     }
 
