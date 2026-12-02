@@ -3450,6 +3450,13 @@ pub enum Action {
     CycleAccount(i8),
     /// Starts linking another number beside the ones already here.
     AddAccount,
+    /// Starts signing an Openfire/Spark user in beside the accounts here.
+    AddXmppAccount,
+    /// Starts signing a Microsoft Teams user in beside the accounts here.
+    AddTeamsAccount,
+    /// Signs the Openfire/Spark account on screen in with its form; `trust`
+    /// pins the certificate the server just showed.
+    XmppSignIn { trust: bool },
     /// Leaves an account being added before it was linked.
     CancelAddAccount,
     /// Unlinks an account and deletes what is stored here for it.

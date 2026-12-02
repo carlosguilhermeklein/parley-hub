@@ -101,7 +101,7 @@ mod tests {
     fn backend_waits_for_window_acknowledgement_before_touching_storage() {
         let directory = tempfile::tempdir().unwrap();
         let dirs = crate::paths::AppDirs::under(directory.path());
-        let mut backend = super::Backend::spawn(dirs.as_account(), super::Waker::default());
+        let mut backend = super::Backend::spawn(dirs.as_account(), super::Waker::default(), None, false);
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
         // Closing before a first frame must cancel startup without connecting
@@ -158,6 +158,16 @@ pub struct SendTurn {
     pub generation: u64,
     /// Settles this attachment's send against the reader's cancel.
     pub gate: crate::model::UploadGate,
+}
+
+/// A password on its way to the worker, kept out of logs.
+#[derive(Clone)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
 }
 
 #[derive(Debug)]
@@ -1031,6 +1041,22 @@ pub enum Command {
     /// Sets aside an unreadable archive and the linked session, then starts
     /// over with a new archive and a new link.
     StartOverArchive,
+    /// Signs an Openfire/Spark account in, replacing any earlier session.
+    XmppLogin {
+        account: crate::settings::XmppAccount,
+        password: Secret,
+    },
+    /// What an Openfire/Spark session reported; `generation` names the
+    /// session, so a stopped one is ignored.
+    XmppIncoming {
+        generation: u64,
+        incoming: Box<worker::xmpp::Incoming>,
+    },
+    /// What a Teams session reported; `generation` names the session.
+    TeamsIncoming {
+        generation: u64,
+        incoming: Box<worker::teams::Incoming>,
+    },
     /// Whether the person is looking at ZapFast. While they are not, the
     /// linked phone keeps receiving push notifications.
     SetOnline(bool),
@@ -1637,6 +1663,11 @@ pub enum Event {
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,
+    /// The Openfire/Spark server showed a certificate that is not the
+    /// trusted one; signing in again with it pinned trusts it.
+    XmppCertificate { sha256: String },
+    /// The Openfire/Spark roster's groups: each contact with its groups.
+    XmppGroups(Vec<(String, Vec<String>)>),
     ArchiveFailed {
         archived: bool,
         failure: ArchiveFailure,
@@ -1803,7 +1834,13 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn spawn(dirs: AccountDirs, waker: Waker) -> Self {
+    /// `xmpp` makes it an Openfire/Spark account instead of a WhatsApp number.
+    pub fn spawn(
+        dirs: AccountDirs,
+        waker: Waker,
+        xmpp: Option<crate::settings::XmppAccount>,
+        teams: bool,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1819,7 +1856,8 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, event_tx, worker_commands, command_rx, waker).await;
+                        worker::run(dirs, event_tx, worker_commands, command_rx, waker, xmpp, teams)
+                            .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));

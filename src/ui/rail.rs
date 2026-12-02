@@ -192,7 +192,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .into_iter()
         .filter(|destination| destination.offered(app))
         .collect();
-        let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
+        // Every account's circle and the + under them.
+        let accounts = app.accounts.len() as f32 + 1.0;
+        let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + accounts * (AVATAR + GAP);
         let minimum = 2.0 * CELL
             + foot
             + if hidden {
@@ -242,7 +244,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 }
                 ui.add_space(GAP);
                 ui.vertical_centered(|ui| {
-                    super::accounts::avatar_button(app, ui, AVATAR).tab_stop(Stop::Profile);
+                    ui.spacing_mut().item_spacing.y = GAP;
+                    super::accounts::account_circles(app, ui, AVATAR);
+                    super::accounts::add_button(app, ui, AVATAR);
                 });
             });
     });
@@ -298,6 +302,17 @@ fn destination_button(
                 "{} ({})",
                 gettext(app.locale, "Chats"),
                 super::keys::label("Ctrl+Shift+1")
+            ),
+        ),
+        // An Openfire/Spark account has no calls: its second tab is Spark's
+        // contact list.
+        Destination::Calls if app.is_xmpp() => (
+            Icon::Users,
+            Stop::Calls,
+            format!(
+                "{} ({})",
+                gettext(app.locale, "Contacts"),
+                super::keys::label("Ctrl+Shift+2")
             ),
         ),
         Destination::Calls => (

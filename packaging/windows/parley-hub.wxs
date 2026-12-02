@@ -1,0 +1,105 @@
+<!--
+  Parley Hub as a per-user Windows Installer package (WiX Toolset 5).
+  Based on ZapFast's zapfast.wxs, with its own identity so both apps can be
+  installed side by side: its own UpgradeCode, component GUIDs, folder,
+  registry key, executable and AppUserModelID. ZapFast's Inno Setup takeover
+  is left out: here it would remove ZapFast's own uninstaller.
+
+  - Installs parley-hub.exe to %LOCALAPPDATA%\Programs\Parley Hub, per user,
+    so no UAC prompt. A Start menu shortcut opens it.
+  - zapfast-installer.txt tells the updater this copy came from an installer
+    (the updater keeps ZapFast's marker names).
+  - Refuses to install or uninstall while Parley Hub runs.
+
+  Build:
+    wix build parley-hub.wxs -arch x64 -ext WixToolset.Util.wixext -d Version=1.2.3
+      -d SourceDir=... -pdbtype none -o parley-hub.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+  xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package
+    Name="Parley Hub"
+    Manufacturer="Parley Hub"
+    Version="$(Version)"
+    UpgradeCode="{3ABDDAEE-9C81-41FC-A619-0464F47E0174}"
+    Scope="perUser"
+    Compressed="yes"
+    Language="1033">
+    <!-- Never change the UpgradeCode: it ties every version together. -->
+    <SummaryInformation Description="Parley Hub" Manufacturer="Parley Hub" />
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="ParleyHubIcon" SourceFile="$(sys.SOURCEFILEDIR)parley-hub.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ParleyHubIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/carlosguilhermeklein/parley-hub" />
+    <Property Id="ARPCOMMENTS" Value="Based on ZapFast, © 2026 Carmine Paolino, MIT License. Not affiliated with WhatsApp, Meta or Microsoft." />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <!-- An earlier install, wherever it went. -->
+    <Property Id="PARLEYHUBFOLDER">
+      <RegistrySearch Id="PreviousFolder" Root="HKCU" Key="Software\ParleyHub"
+        Name="InstallFolder" Type="directory" />
+    </Property>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Parley Hub" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <SetDirectory Id="INSTALLFOLDER" Action="InstallIntoEarlierFolder" Value="[PARLEYHUBFOLDER]" Sequence="both"
+      Condition="PARLEYHUBFOLDER" />
+
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component Id="Program" Guid="{472B4222-1C80-45B7-AEC3-930E18D9A309}">
+        <File Id="ParleyHubExe" Name="parley-hub.exe" Source="$(SourceDir)\parley-hub.exe" KeyPath="no" />
+        <File Id="InstallerMarker" Name="zapfast-installer.txt"
+          Source="$(SourceDir)\zapfast-installer.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\ParleyHub"
+          Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      </Component>
+      <Component Id="Documents" Guid="{0C05BE92-09E9-4A5C-8DB8-8CBE37EB15B9}">
+        <File Id="Readme" Name="README.md" Source="$(SourceDir)\README.md" KeyPath="no" />
+        <File Id="License" Name="LICENSE" Source="$(SourceDir)\LICENSE" KeyPath="no" />
+        <File Id="Notices" Name="THIRD-PARTY-NOTICES.md" Source="$(SourceDir)\THIRD-PARTY-NOTICES.md" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\ParleyHub"
+          Name="Documents" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="StartMenuShortcut" Guid="{693F2EBA-3750-41E8-B37C-4039466B2477}" Directory="ProgramMenuFolder">
+        <Shortcut Id="ParleyHubShortcut" Name="Parley Hub"
+          Description="WhatsApp, Teams and Spark in one app"
+          Target="[#ParleyHubExe]" WorkingDirectory="INSTALLFOLDER">
+          <!-- Ties notifications and the taskbar to this shortcut; matches src/notify.rs. -->
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="ParleyHub.Desktop" />
+        </Shortcut>
+        <RegistryValue Root="HKCU" Key="Software\ParleyHub"
+          Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Parley Hub" AllowAbsent="no">
+      <ComponentGroupRef Id="Program" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+
+    <!-- Refuse to go on while Parley Hub runs, before anything is removed. -->
+    <util:CloseApplication Id="ParleyHubRunning" Target="parley-hub.exe"
+      Property="PARLEYHUBRUNNING" RebootPrompt="no" />
+    <CustomAction Id="RefuseWhileRunning"
+      Error="Parley Hub is running. Quit Parley Hub, then try again." />
+    <InstallExecuteSequence>
+      <Custom Action="RefuseWhileRunning" After="Wix4CloseApplications_$(sys.BUILDARCHSHORT)"
+        Condition="PARLEYHUBRUNNING" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

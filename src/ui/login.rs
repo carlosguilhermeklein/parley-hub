@@ -9,6 +9,26 @@ use crate::qr::Qr;
 use crate::theme::{self, Icon};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.is_teams() {
+        card(
+            app,
+            ui,
+            "login",
+            &crate::i18n::gettext(app.locale, "Sign in to Microsoft Teams."),
+            teams_body,
+        );
+        return;
+    }
+    if app.account().settings.xmpp.is_some() {
+        card(
+            app,
+            ui,
+            "login",
+            &crate::i18n::gettext(app.locale, "Sign in to Openfire / Spark."),
+            xmpp_body,
+        );
+        return;
+    }
     card(
         app,
         ui,
@@ -67,7 +87,7 @@ pub(super) fn card(
                     let (logo, _) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::hover());
                     theme::mark(ui, logo.center(), 64.0);
                     ui.add_space(4.0);
-                    theme::text(ui, "ZapFast", theme::bold(28.0), palette.text);
+                    theme::text(ui, "Parley Hub", theme::bold(28.0), palette.text);
                     theme::text(ui, tagline, theme::regular(14.5), palette.secondary);
                     ui.add_space(16.0);
                     body(app, ui);
@@ -187,6 +207,165 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         theme::regular(11.5),
         palette.dim,
     );
+}
+
+/// The Teams card: the sign-in happens in Microsoft's own window, which the
+/// account opens by itself; this says so, and offers to try again.
+fn teams_body(app: &mut App, ui: &mut egui::Ui) {
+    use crate::i18n::gettext;
+    let palette = app.palette;
+    let locale = app.locale;
+    match app.link.clone() {
+        LinkStatus::Failed(message) => {
+            theme::icon(ui, Icon::CircleAlert, 28.0, palette.danger);
+            theme::paragraph(ui, message, theme::regular(13.5), palette.danger);
+            ui.add_space(8.0);
+            if theme::pill_button(ui, &palette, &gettext(locale, "Try again"), true).clicked() {
+                app.actions.push(Action::Reconnect);
+            }
+        }
+        LinkStatus::Connected => busy(ui, palette.accent, &gettext(locale, "Loading your chats…")),
+        _ => {
+            busy(ui, palette.accent, &gettext(locale, "Connecting to Teams…"));
+            theme::paragraph(
+                ui,
+                gettext(
+                    locale,
+                    "If Microsoft asks you to sign in, a window opens for it. Sign in there with your work account.",
+                ),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+        }
+    }
+    super::accounts::login_choices(app, ui);
+}
+
+/// The Openfire/Spark sign-in form: user, server, port and password, and the
+/// server certificate to trust the first time, or when it changes.
+fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
+    use crate::i18n::gettext;
+    let palette = app.palette;
+    let locale = app.locale;
+    // A saved account fills the form once; the password is never kept here.
+    // Filling it on every frame would undo what is typed or switched.
+    if !app.xmpp_form.filled
+        && let Some(saved) = app.account().settings.xmpp.clone()
+    {
+        app.xmpp_form.filled = true;
+        app.xmpp_form.jid = saved.jid;
+        app.xmpp_form.system_user = saved.system_user;
+        app.xmpp_form.host = saved.host;
+        app.xmpp_form.port = if saved.port == 0 {
+            String::new()
+        } else {
+            saved.port.to_string()
+        };
+    }
+    let signing_in = matches!(app.link, LinkStatus::Connecting | LinkStatus::Starting);
+    let mut submit = false;
+    ui.add_enabled_ui(!signing_in, |ui| {
+        let field = |ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String, secret: bool| {
+            theme::text(ui, label, theme::medium(13.0), palette.secondary);
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .font(theme::regular(14.0))
+                    .text_color(palette.text)
+                    .desired_width(f32::INFINITY)
+                    .password(secret)
+                    .hint_text(hint),
+            )
+        };
+        let form = &mut app.accounts[app.active].xmpp_form;
+        let system_user = crate::settings::system_user_name();
+        ui.horizontal(|ui| {
+            let toggle = super::widgets::switch(ui, &palette, &mut form.system_user);
+            theme::reveal_focus(&toggle);
+            theme::text(
+                ui,
+                gettext(locale, "Use the Windows user"),
+                theme::regular(13.5),
+                palette.text,
+            );
+        });
+        if form.system_user {
+            // The computer's user, shown but not editable.
+            let mut shown = system_user.clone().unwrap_or_default();
+            ui.add_enabled_ui(false, |ui| {
+                field(ui, &gettext(locale, "User"), "", &mut shown, false)
+            });
+        } else {
+            field(
+                ui,
+                &gettext(locale, "User"),
+                "nome (ou nome@dominio)",
+                &mut form.jid,
+                false,
+            );
+        }
+        field(
+            ui,
+            &gettext(locale, "Server address (empty uses the user's server)"),
+            "172.16.0.10",
+            &mut form.host,
+            false,
+        );
+        field(ui, &gettext(locale, "Port"), "5222", &mut form.port, false);
+        let password = field(ui, &gettext(locale, "Password"), "", &mut form.password, true);
+        submit = password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    });
+    ui.add_space(8.0);
+    if let LinkStatus::Failed(message) = &app.link {
+        // The worker's two sign-in failures, as backend/worker/xmpp.rs words them.
+        let shown = if message == "The server refused this user name or password." {
+            gettext(locale, "The server refused this user name or password.").into_owned()
+        } else if let Some(reason) = message.strip_prefix("Could not sign in: ") {
+            gettext(locale, "Could not sign in: {reason}").replace("{reason}", reason)
+        } else {
+            message.clone()
+        };
+        theme::paragraph(ui, shown, theme::regular(13.5), palette.danger);
+        ui.add_space(4.0);
+    }
+    let has_user = if app.xmpp_form.system_user {
+        crate::settings::system_user_name().is_some()
+    } else {
+        !app.xmpp_form.jid.trim().is_empty()
+    };
+    let ready = has_user && !app.xmpp_form.password.is_empty();
+    if let Some(sha256) = app.xmpp_certificate.clone() {
+        theme::icon(ui, Icon::CircleAlert, 24.0, palette.warning);
+        theme::paragraph(
+            ui,
+            gettext(
+                locale,
+                "The server showed a certificate this computer does not trust yet. Check with your IT team that its fingerprint is:",
+            ),
+            theme::regular(13.5),
+            palette.text,
+        );
+        theme::selectable_text(ui, sha256, egui::FontId::monospace(12.0), palette.text);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if theme::pill_button(ui, &palette, &gettext(locale, "Trust and sign in"), true)
+                .clicked()
+                && ready
+            {
+                app.actions.push(Action::XmppSignIn { trust: true });
+            }
+            if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
+                app.xmpp_certificate = None;
+            }
+        });
+    } else if signing_in {
+        busy(ui, palette.accent, &gettext(locale, "Signing in…"));
+    } else if (theme::pill_button(ui, &palette, &gettext(locale, "Sign in"), true).clicked()
+        || submit)
+        && ready
+    {
+        app.actions.push(Action::XmppSignIn { trust: false });
+    }
+    super::accounts::login_choices(app, ui);
 }
 
 pub(super) fn busy(ui: &mut egui::Ui, color: egui::Color32, label: &str) {

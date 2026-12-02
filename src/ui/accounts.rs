@@ -9,6 +9,7 @@ use crate::i18n::gettext;
 use crate::model::{AccountId, Action};
 use crate::theme::{self, Icon};
 
+use super::focus::TabStop;
 use super::widgets;
 
 /// Width of the switcher menu.
@@ -33,9 +34,10 @@ pub fn avatar_button(app: &mut App, ui: &mut egui::Ui, size: f32) -> egui::Respo
     let name = app.me_name.clone().unwrap_or_else(|| "You".to_owned());
     let picture = app.avatar(&me);
     let label = gettext(app.locale, "Switch account");
+    let logo = account_logo(app.is_xmpp(), app.is_teams(), picture.is_some());
     let response = ui
         .push_id(button_id(), |ui| {
-            widgets::clickable_avatar(ui, &palette, &name, &me, size, picture.as_deref(), &label)
+            clickable_account(ui, &palette, &name, &me, size, picture.as_deref(), logo, &label)
         })
         .inner;
     #[cfg(any(test, feature = "demo"))]
@@ -86,6 +88,172 @@ fn wheel_step(app: &App, ui: &egui::Ui, response: &egui::Response) -> Option<i8>
     (delta != 0.0).then_some(if delta < 0.0 { 1 } else { -1 })
 }
 
+/// A network's logo, drawn where an account has no picture of its own.
+type Logo = (&'static str, &'static [u8]);
+
+/// Spark's logo: an Openfire/Spark account always shows it.
+const SPARK_LOGO: Logo = (
+    "bytes://spark-account.png",
+    include_bytes!("../../packaging/icons/spark-account.png"),
+);
+/// Teams' logo, for a Teams account without a profile photo.
+const TEAMS_LOGO: Logo = (
+    "bytes://teams-account.png",
+    include_bytes!("../../packaging/icons/teams-account.png"),
+);
+
+/// The logo an account shows instead of its picture, if any.
+fn account_logo(xmpp: bool, teams: bool, has_picture: bool) -> Option<Logo> {
+    if xmpp {
+        Some(SPARK_LOGO)
+    } else if teams && !has_picture {
+        Some(TEAMS_LOGO)
+    } else {
+        None
+    }
+}
+
+/// An account's round picture: its network's logo when it has one, else its
+/// profile picture or initials.
+#[expect(clippy::too_many_arguments)]
+fn paint_account(
+    ui: &egui::Ui,
+    palette: &crate::theme::Palette,
+    rect: Rect,
+    name: &str,
+    id: &str,
+    picture: Option<&std::path::Path>,
+    logo: Option<Logo>,
+) {
+    if let Some((uri, bytes)) = logo {
+        egui::Image::from_bytes(uri, bytes)
+            .corner_radius(rect.width() / 2.0)
+            .paint_at(ui, rect);
+    } else {
+        widgets::paint_avatar(ui, palette, rect, name, id, picture);
+    }
+}
+
+/// `paint_account` as a button, made clickable from the start as
+/// `widgets::clickable_avatar` is.
+#[expect(clippy::too_many_arguments)]
+fn clickable_account(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    name: &str,
+    id: &str,
+    size: f32,
+    picture: Option<&std::path::Path>,
+    logo: Option<Logo>,
+    label: &str,
+) -> egui::Response {
+    if logo.is_none() {
+        return widgets::clickable_avatar(ui, palette, name, id, size, picture, label);
+    }
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, size / 2.0);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if ui.is_rect_visible(rect) {
+        paint_account(ui, palette, rect, name, id, picture, logo);
+    }
+    response
+}
+
+/// Every account at the foot of the rail, each in its own circle, the one
+/// on screen ringed. Another account's circle switches to it; the one on
+/// screen opens the switcher, with each account's notifications bell.
+pub fn account_circles(app: &mut App, ui: &mut egui::Ui, size: f32) {
+    let palette = app.palette;
+    let locale = app.locale;
+    for index in 0..app.accounts.len() {
+        if index == app.active {
+            let response = avatar_button(app, ui, size).tab_stop(super::focus::Stop::Profile);
+            let ring = response.rect.expand(2.5);
+            ui.painter().circle_stroke(
+                ring.center(),
+                ring.width() / 2.0,
+                egui::Stroke::new(2.0, palette.accent),
+            );
+            continue;
+        }
+        let account = &mut app.accounts[index];
+        let id = account.id.clone();
+        let label = account.display_label(locale);
+        let me = account.me.clone().unwrap_or_default();
+        let picture = (!me.is_empty()).then(|| account.avatar(&me)).flatten();
+        let logo = account_logo(account.is_xmpp(), account.is_teams(), picture.is_some());
+        let unread = account.unread_chat_count() > 0;
+        let response = ui
+            .push_id(("account-circle", id.as_str()), |ui| {
+                clickable_account(ui, &palette, &label, &me, size, picture.as_deref(), logo, &label)
+            })
+            .inner;
+        if unread {
+            // Ringed in the panel colour so it reads on any picture.
+            let at = response.rect.right_top() + vec2(-3.0, 3.0);
+            ui.painter().circle_filled(at, 6.0, palette.panel);
+            ui.painter().circle_filled(at, 4.5, palette.accent);
+        }
+        if response
+            .on_hover_text(label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            app.actions.push(Action::SwitchAccount(id));
+        }
+    }
+}
+
+/// The + under the accounts: a menu that adds a WhatsApp number or an
+/// Openfire/Spark user.
+pub fn add_button(app: &mut App, ui: &mut egui::Ui, size: f32) {
+    let palette = app.palette;
+    let label = gettext(app.locale, "Add account");
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, size / 2.0);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+    });
+    if ui.is_rect_visible(rect) {
+        let fill = if response.hovered() || response.has_focus() {
+            palette.surface_hover
+        } else {
+            palette.surface
+        };
+        ui.painter().circle_filled(rect.center(), size / 2.0, fill);
+        theme::paint_icon(ui, Icon::Plus, rect, 18.0, palette.secondary);
+    }
+    let response = response
+        .on_hover_text(label.as_ref())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    egui::Popup::menu(&response)
+        .id(response.id.with("add-account"))
+        .frame(widgets::menu_frame(&palette))
+        .show(|ui| {
+            if widgets::menu_item(ui, &palette, Some(Icon::Plus), &gettext(app.locale, "Add account")) {
+                app.actions.push(Action::AddAccount);
+            }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Openfire / Spark account"),
+            ) {
+                app.actions.push(Action::AddXmppAccount);
+            }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Microsoft Teams account"),
+            ) {
+                app.actions.push(Action::AddTeamsAccount);
+            }
+        });
+}
+
 /// What the switcher lists for one account.
 struct Entry {
     id: AccountId,
@@ -97,6 +265,8 @@ struct Entry {
     current: bool,
     /// Whether this account's desktop notifications are off.
     muted: bool,
+    /// The network logo drawn instead of the picture, if any.
+    logo: Option<Logo>,
 }
 
 fn entries(app: &mut App) -> Vec<Entry> {
@@ -121,6 +291,7 @@ fn entries(app: &mut App) -> Vec<Entry> {
                 name,
                 detail,
                 me,
+                logo: account_logo(account.is_xmpp(), account.is_teams(), picture.is_some()),
                 picture,
                 unread: account.unread_chat_count(),
                 current: index == active,
@@ -169,6 +340,22 @@ fn menu(app: &mut App, button: &egui::Response) {
                 &gettext(app.locale, "Add account"),
             ) {
                 app.actions.push(Action::AddAccount);
+            }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Openfire / Spark account"),
+            ) {
+                app.actions.push(Action::AddXmppAccount);
+            }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Microsoft Teams account"),
+            ) {
+                app.actions.push(Action::AddTeamsAccount);
             }
         });
 }
@@ -229,7 +416,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
             pos2(rect.left() + 8.0 + ROW_AVATAR / 2.0, rect.center().y),
             Vec2::splat(ROW_AVATAR),
         );
-        widgets::paint_avatar(
+        paint_account(
             ui,
             &palette,
             avatar,
@@ -240,6 +427,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
                 &entry.me
             },
             entry.picture.as_deref(),
+            entry.logo,
         );
         if entry.muted || ui.rect_contains_pointer(rect) || bell.has_focus() {
             if bell.hovered() {

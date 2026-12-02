@@ -4103,11 +4103,16 @@ msgstr "Assinatura de atendente"
 
 #: src/ui/settings.rs
 msgid ""
-"Prefixes outgoing messages with your name in bold (for example, *Name:* on "
-"the first line)."
+"Prefixes this number's outgoing messages with your name in bold (for "
+"example, *Name:* on the first line). Each linked number has its own setting."
 msgstr ""
-"Adiciona seu nome em negrito no início das mensagens enviadas (por exemplo, "
-"*Nome:* na primeira linha)."
+"Adiciona seu nome em negrito no início das mensagens enviadas por este "
+"número (por exemplo, *Nome:* na primeira linha). Cada número conectado tem "
+"sua própria configuração."
+
+#: src/ui/settings.rs
+msgid "Attendant"
+msgstr "Atendente"
 
 #: src/ui/settings.rs src/ui/conversation.rs
 msgid "Attendant name"
@@ -4161,3 +4166,104 @@ msgstr ""
 
 #~ msgid "Next pinned message"
 #~ msgstr "Próxima mensagem fixada"
+
+#: src/ui/login.rs
+msgid "Sign in to Openfire / Spark."
+msgstr "Entre no Openfire / Spark."
+
+#: src/ui/login.rs
+msgid "User"
+msgstr "Usuário"
+
+#: src/ui/login.rs
+msgid "Server address (empty uses the user's server)"
+msgstr "Endereço do servidor (vazio usa o servidor do usuário)"
+
+#: src/ui/login.rs
+msgid "Port"
+msgstr "Porta"
+
+#: src/ui/login.rs
+msgid ""
+"The server showed a certificate this computer does not trust yet. Check with "
+"your IT team that its fingerprint is:"
+msgstr ""
+"O servidor apresentou um certificado em que este computador ainda não confia. "
+"Confirme com a TI que a impressão digital dele é:"
+
+#: src/ui/login.rs
+msgid "Trust and sign in"
+msgstr "Confiar e entrar"
+
+#: src/ui/login.rs
+msgid "Signing in…"
+msgstr "Entrando…"
+
+#: src/ui/login.rs
+msgid "Sign in"
+msgstr "Entrar"
+
+#: src/ui/login.rs
+msgid "The server refused this user name or password."
+msgstr "O servidor recusou este usuário ou senha."
+
+#: src/ui/login.rs
+#, rust-format
+msgid "Could not sign in: {reason}"
+msgstr "Não foi possível entrar: {reason}"
+
+#: src/ui/accounts.rs
+msgid "Add Openfire / Spark account"
+msgstr "Adicionar conta Openfire / Spark"
+
+#: src/ui/login.rs
+msgid "Use the Windows user"
+msgstr "Usar o usuário do Windows"
+
+#: src/ui/rail.rs src/ui/chats.rs
+msgid "Contacts"
+msgstr "Contatos"
+
+#: src/ui/contacts.rs
+msgid "Other contacts"
+msgstr "Outros contatos"
+
+#: src/ui/contacts.rs
+msgid "No contacts yet. They appear once you are signed in."
+msgstr "Nenhum contato ainda. Eles aparecem depois que você entrar."
+
+#: src/ui/contacts.rs
+msgid "online"
+msgstr "online"
+
+#: src/ui/contacts.rs
+msgid "offline"
+msgstr "offline"
+
+#: src/ui/login.rs
+msgid "Sign in to Microsoft Teams."
+msgstr "Entre no Microsoft Teams."
+
+#: src/ui/login.rs
+msgid "Loading your chats…"
+msgstr "Carregando suas conversas…"
+
+#: src/ui/login.rs
+msgid "Connecting to Teams…"
+msgstr "Conectando ao Teams…"
+
+#: src/ui/login.rs
+msgid ""
+"If Microsoft asks you to sign in, a window opens for it. Sign in there with "
+"your work account."
+msgstr ""
+"Se a Microsoft pedir login, uma janela se abre para isso. Entre nela com sua "
+"conta de trabalho."
+
+#: src/ui/accounts.rs
+msgid "Add Microsoft Teams account"
+msgstr "Adicionar conta Microsoft Teams"
+
+#: src/app.rs
+msgid "Not sent: there is no connection to the server."
+msgstr "Não enviado: sem conexão com o servidor."

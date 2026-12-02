@@ -296,7 +296,7 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
     ui.painter().text(
         center,
         Align2::CENTER_CENTER,
-        "ZapFast",
+        "Parley Hub",
         theme::bold(24.0),
         palette.text,
     );
@@ -1748,7 +1748,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 && (app.pending_supports_view_once() || app.pending_view_once);
             let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
             let show_attendant = app.editing.is_none();
-            let active_attendant = app.settings.active_attendant_name();
+            let active_attendant = app.account().settings.active_attendant_name();
             let attendant_pill_width = if show_attendant {
                 attendant_button_width(ui, active_attendant.as_deref())
             } else {
@@ -14779,7 +14779,7 @@ fn attendant_menu(app: &mut App, button: &egui::Response) {
                         palette.text,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut enabled = app.settings.attendant_enabled;
+                        let mut enabled = app.account().settings.attendant_enabled;
                         let toggle = widgets::switch(ui, &palette, &mut enabled);
                         theme::reveal_focus(&toggle);
                         if toggle.changed() {
@@ -14787,7 +14787,7 @@ fn attendant_menu(app: &mut App, button: &egui::Response) {
                         }
                     });
                 });
-                let mut name = app.settings.attendant_name.clone();
+                let mut name = app.account().settings.attendant_name.clone();
                 let name_id = id.with("name");
                 let submit = ui.memory(|memory| memory.has_focus(name_id))
                     && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
@@ -14803,10 +14803,10 @@ fn attendant_menu(app: &mut App, button: &egui::Response) {
                     response.request_focus();
                 }
                 if response.changed() {
-                    let was_empty = app.settings.attendant_name.trim().is_empty();
+                    let was_empty = app.account().settings.attendant_name.trim().is_empty();
                     let now_non_empty = !name.trim().is_empty();
                     app.actions.push(Action::SetAttendantName(name.clone()));
-                    if was_empty && now_non_empty && !app.settings.attendant_enabled {
+                    if was_empty && now_non_empty && !app.account().settings.attendant_enabled {
                         app.actions.push(Action::SetAttendantEnabled(true));
                     }
                 }

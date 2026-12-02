@@ -449,10 +449,6 @@ pub struct Settings {
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
-    /// Whether outgoing messages are prefixed with the attendant's name.
-    pub attendant_enabled: bool,
-    /// Attendant name prepended as `*<name>:*\n` to outgoing messages when enabled.
-    pub attendant_name: String,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
     /// Send typing state while composing.
@@ -571,8 +567,6 @@ impl Default for Settings {
             search_pane_width: 380.0,
             info_pane_width: 380.0,
             enter_sends: true,
-            attendant_enabled: false,
-            attendant_name: String::new(),
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
@@ -664,35 +658,6 @@ impl Settings {
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(str::to_owned)
-    }
-
-    /// Normalized attendant name (single-line, trimmed) while attendant
-    /// signature mode is enabled.
-    pub fn active_attendant_name(&self) -> Option<String> {
-        if !self.attendant_enabled {
-            return None;
-        }
-        let cleaned: String = self
-            .attendant_name
-            .chars()
-            .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
-            .collect();
-        let trimmed = cleaned.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    }
-
-    /// Prefixes an outgoing message with `*<name>:*\n` when attendant
-    /// signature mode is active and a non-empty name is set.
-    pub fn format_attendant_message(&self, text: &str) -> String {
-        let Some(name) = self.active_attendant_name() else {
-            return text.to_owned();
-        };
-        let header = format!("*{name}:*\n");
-        if text.starts_with(&header) {
-            text.to_owned()
-        } else {
-            format!("{header}{text}")
-        }
     }
 
     /// The remembered window geometry for the next window. A size or
@@ -878,6 +843,59 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// Whether this number's outgoing messages are prefixed with the
+    /// attendant's name.
+    pub attendant_enabled: bool,
+    /// Attendant name prepended as `*<name>:*\n` to this number's outgoing
+    /// messages when enabled.
+    pub attendant_name: String,
+    /// Set for an Openfire/Spark account; `None` is a WhatsApp number.
+    pub xmpp: Option<XmppAccount>,
+    /// A Microsoft Teams account rather than a WhatsApp number.
+    pub teams: bool,
+}
+
+/// Where an Openfire/Spark account signs in. The password lives in the OS
+/// keyring, never here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct XmppAccount {
+    /// The bare JID, such as `ana@localhost`, or only the user name, whose
+    /// domain the server then names.
+    pub jid: String,
+    /// Signs in as the person logged in to the computer, as Spark can.
+    pub system_user: bool,
+    /// The server to dial; empty dials the JID's domain.
+    pub host: String,
+    /// 0 is the standard client port, 5222.
+    pub port: u16,
+    /// SHA-256 of the server certificate the person trusted, as hex.
+    pub pinned_sha256: Option<String>,
+}
+
+/// The user name of the person logged in to this computer.
+pub fn system_user_name() -> Option<String> {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+impl XmppAccount {
+    /// The host and port to dial.
+    pub fn address(&self) -> (String, u16) {
+        let host = if self.host.trim().is_empty() {
+            self.jid
+                .split_once('@')
+                .map_or("", |(_, domain)| domain)
+                .trim()
+                .to_owned()
+        } else {
+            self.host.trim().to_owned()
+        };
+        (host, if self.port == 0 { 5222 } else { self.port })
+    }
 }
 
 impl Default for AccountSettings {
@@ -894,11 +912,44 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            attendant_enabled: false,
+            attendant_name: String::new(),
+            xmpp: None,
+            teams: false,
         }
     }
 }
 
 impl AccountSettings {
+    /// Normalized attendant name (single-line, trimmed) while attendant
+    /// signature mode is enabled for this number.
+    pub fn active_attendant_name(&self) -> Option<String> {
+        if !self.attendant_enabled {
+            return None;
+        }
+        let cleaned: String = self
+            .attendant_name
+            .chars()
+            .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// Prefixes an outgoing message with `*<name>:*\n` when attendant
+    /// signature mode is active for this number and a name is set.
+    pub fn format_attendant_message(&self, text: &str) -> String {
+        let Some(name) = self.active_attendant_name() else {
+            return text.to_owned();
+        };
+        let header = format!("*{name}:*\n");
+        if text.starts_with(&header) {
+            text.to_owned()
+        } else {
+            format!("{header}{text}")
+        }
+    }
+
     pub fn from_legacy(settings: &Settings) -> Self {
         Self {
             send_read_receipts: settings.send_read_receipts,
@@ -912,6 +963,10 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            attendant_enabled: false,
+            attendant_name: String::new(),
+            xmpp: None,
+            teams: false,
         }
     }
 
@@ -1549,10 +1604,10 @@ mod giphy_tests {
 
     #[test]
     fn attendant_signature_prefixes_bold_name_and_newline_when_enabled() {
-        let settings = Settings {
+        let settings = AccountSettings {
             attendant_enabled: true,
             attendant_name: "carlos".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(
             settings.format_attendant_message("oi bom dia"),
@@ -1566,18 +1621,18 @@ mod giphy_tests {
 
     #[test]
     fn attendant_signature_leaves_text_unchanged_when_off_or_blank() {
-        let off = Settings {
+        let off = AccountSettings {
             attendant_enabled: false,
             attendant_name: "carlos".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(off.format_attendant_message("oi bom dia"), "oi bom dia");
         assert_eq!(off.active_attendant_name(), None);
 
-        let blank = Settings {
+        let blank = AccountSettings {
             attendant_enabled: true,
             attendant_name: "   \n ".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(blank.format_attendant_message("oi bom dia"), "oi bom dia");
         assert_eq!(blank.active_attendant_name(), None);
@@ -1585,10 +1640,10 @@ mod giphy_tests {
 
     #[test]
     fn attendant_signature_normalizes_name_and_avoids_double_prefix() {
-        let settings = Settings {
+        let settings = AccountSettings {
             attendant_enabled: true,
             attendant_name: "  Carlos\nSilva  ".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
         assert_eq!(
             settings.active_attendant_name().as_deref(),
@@ -1600,17 +1655,36 @@ mod giphy_tests {
     }
 
     #[test]
+    fn an_xmpp_account_dials_its_server_or_its_domain() {
+        let legacy: AccountSettings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
+        assert_eq!(legacy.xmpp, None, "an older account is a WhatsApp number");
+        let mut account = XmppAccount {
+            jid: "ana@localhost".into(),
+            ..XmppAccount::default()
+        };
+        assert_eq!(account.address(), ("localhost".to_owned(), 5222));
+        account.host = " 172.16.0.226 ".into();
+        account.port = 5223;
+        assert_eq!(account.address(), ("172.16.0.226".to_owned(), 5223));
+        let bare = XmppAccount {
+            jid: "ana".into(),
+            ..XmppAccount::default()
+        };
+        assert_eq!(bare.address(), (String::new(), 5222), "a bare user has no domain to dial");
+    }
+
+    #[test]
     fn attendant_settings_default_off_and_round_trip_in_json() {
-        let legacy: Settings = serde_json::from_str(r#"{"enter_sends":true}"#).unwrap();
+        let legacy: AccountSettings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
         assert!(!legacy.attendant_enabled);
         assert!(legacy.attendant_name.is_empty());
 
-        let saved = Settings {
+        let saved = AccountSettings {
             attendant_enabled: true,
             attendant_name: "carlos".into(),
-            ..Settings::default()
+            ..AccountSettings::default()
         };
-        let again: Settings =
+        let again: AccountSettings =
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert!(again.attendant_enabled);
         assert_eq!(again.attendant_name, "carlos");

@@ -120,6 +120,46 @@ pub fn forget_archive_key(identity: &str) -> Result<()> {
     }
 }
 
+/// The keyring identity of an Openfire/Spark account's password: one per
+/// account folder, like the archive key it sits beside.
+fn xmpp_identity(archive: &Path) -> Result<String> {
+    let identity = archive_key_identity(archive)?;
+    Ok(format!("xmpp-{}", identity.trim_start_matches("archive-")))
+}
+
+/// The saved password of the Openfire/Spark account whose archive is at `archive`.
+pub fn xmpp_password(archive: &Path) -> Result<Option<String>> {
+    let entry = platform_store()?
+        .build("rocks.zapfast.ZapFast", &xmpp_identity(archive)?, None)
+        .map_err(keyring_error)?;
+    match entry.get_secret() {
+        Ok(secret) => Ok(Some(String::from_utf8(secret).context("The saved password is invalid")?)),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
+        Err(error) => Err(keyring_error(error)),
+    }
+}
+
+/// Saves the password of the Openfire/Spark account whose archive is at `archive`.
+pub fn set_xmpp_password(archive: &Path, password: &str) -> Result<()> {
+    platform_store()?
+        .build("rocks.zapfast.ZapFast", &xmpp_identity(archive)?, None)
+        .map_err(keyring_error)?
+        .set_secret(password.as_bytes())
+        .map_err(keyring_error)
+        .context("Could not save the password in the OS keyring")
+}
+
+/// Forgets the password of the Openfire/Spark account whose archive is at `archive`.
+pub fn forget_xmpp_password(archive: &Path) -> Result<()> {
+    let entry = platform_store()?
+        .build("rocks.zapfast.ZapFast", &xmpp_identity(archive)?, None)
+        .map_err(keyring_error)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(error) => Err(keyring_error(error)),
+    }
+}
+
 /// The keyring identity of the archive at `path`, while its folder exists.
 pub fn archive_key_identity(path: &Path) -> Result<String> {
     identity_for(path.parent().context("Archive has no parent directory")?)

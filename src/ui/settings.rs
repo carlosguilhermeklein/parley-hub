@@ -431,14 +431,16 @@ fn sections(app: &App) -> Vec<Section> {
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
     );
-    chats.row(
+    // Each number keeps its own attendant, so the rows follow the account on screen.
+    let mut attendant = Section::new(translated(locale, "Attendant"));
+    attendant.row(
         translated(locale, "Attendant signature"),
         translated(
             locale,
-            "Prefixes outgoing messages with your name in bold (for example, *Name:* on the first line).",
+            "Prefixes this number's outgoing messages with your name in bold (for example, *Name:* on the first line). Each linked number has its own setting.",
         ),
         move |ui, app| {
-            let mut enabled = app.settings.attendant_enabled;
+            let mut enabled = app.account().settings.attendant_enabled;
             let response = widgets::switch(ui, &palette, &mut enabled);
             theme::reveal_focus(&response);
             let label = crate::i18n::gettext(app.locale, "Attendant signature");
@@ -455,14 +457,14 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
-    chats.row(
+    attendant.row(
         translated(locale, "Attendant name"),
         translated(
             locale,
             "Shown above each outgoing message while attendant signature is on.",
         ),
         move |ui, app| {
-            let mut name = app.settings.attendant_name.clone();
+            let mut name = app.account().settings.attendant_name.clone();
             let response = ui.add(
                 egui::TextEdit::singleline(&mut name)
                     .font(theme::regular(13.0))
@@ -951,6 +953,7 @@ fn sections(app: &App) -> Vec<Section> {
     vec![
         appearance,
         chats,
+        attendant,
         notifications,
         privacy,
         system,

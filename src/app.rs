@@ -326,6 +326,14 @@ impl Conversation {
     }
 }
 
+/// The network an added account signs in to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewAccount {
+    WhatsApp,
+    Xmpp,
+    Teams,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Presence {
     pub online: bool,
@@ -1339,8 +1347,8 @@ fn tray_action(event: fastframe_tray::Event, window_hidden: bool) -> Option<Acti
 fn tray_config(lockable: bool) -> fastframe_tray::Config {
     use fastframe_tray::MenuItem;
     fastframe_tray::Config {
-        id: "zapfast",
-        title: "ZapFast".into(),
+        id: "parley-hub",
+        title: "Parley Hub".into(),
         icon: crate::util::app_icon_rgba,
         template_icon: Some(crate::util::tray_template_rgba),
         // The icon changes with the unread count, which a host that has the
@@ -2088,8 +2096,54 @@ impl App {
         self.pending_follow = None;
     }
 
-    fn add_account(&mut self) {
+    /// Signs the Openfire/Spark account on screen in with what its form holds.
+    fn xmpp_sign_in(&mut self, trust: bool) {
+        let form = &self.account().xmpp_form;
+        let jid = if form.system_user {
+            crate::settings::system_user_name().unwrap_or_default()
+        } else {
+            form.jid.trim().to_owned()
+        };
+        let mut account = crate::settings::XmppAccount {
+            jid,
+            system_user: form.system_user,
+            host: form.host.trim().to_owned(),
+            port: form.port.trim().parse().unwrap_or(0),
+            pinned_sha256: self
+                .account()
+                .settings
+                .xmpp
+                .as_ref()
+                .and_then(|account| account.pinned_sha256.clone()),
+        };
+        let password = crate::backend::Secret(form.password.clone());
+        if trust && let Some(sha256) = self.account_mut().xmpp_certificate.take() {
+            account.pinned_sha256 = Some(sha256);
+        }
+        let target = self.account_mut();
+        target.settings.xmpp = Some(account.clone());
+        target.mark_settings_dirty();
+        target
+            .backend
+            .send(Command::XmppLogin { account, password });
+    }
+
+    /// Adds an account of `kind` beside the ones here.
+    fn add_account(&mut self, kind: NewAccount) {
         let id = self.roster.allocate();
+        if kind != NewAccount::WhatsApp {
+            // The kind is read when the account starts, so it is on disk first.
+            let dirs = self.dirs.account(&id);
+            let settings = crate::settings::AccountSettings {
+                xmpp: (kind == NewAccount::Xmpp).then(crate::settings::XmppAccount::default),
+                teams: kind == NewAccount::Teams,
+                ..crate::settings::AccountSettings::default()
+            };
+            if let Err(error) = dirs.ensure().and_then(|()| settings.save(&dirs.settings_file())) {
+                self.toast_error(format!("Could not add an account: {error}"));
+                return;
+            }
+        }
         let account = if self
             .accounts
             .iter()
@@ -4915,7 +4969,7 @@ impl App {
                     published_at: None,
                 };
                 if self.update.as_ref() != Some(&notice) {
-                    self.toast(format!("ZapFast {} is available", notice.version));
+                    self.toast(format!("Parley Hub {} is available", notice.version));
                 }
                 self.update = Some(notice);
             }
@@ -5025,6 +5079,8 @@ impl App {
                 self.apply_backend_event(Event::Error(error), live);
             }
             Event::AccountRemoved => {}
+            Event::XmppCertificate { sha256 } => self.xmpp_certificate = Some(sha256),
+            Event::XmppGroups(groups) => self.xmpp_groups = groups.into_iter().collect(),
             Event::ArchiveFailed { archived, failure } => {
                 use crate::backend::ArchiveFailure;
                 let message = match failure {
@@ -5117,6 +5173,11 @@ impl App {
 
     /// Updates one account's link state, discarding its drafts when it is unlinked.
     fn handle_link(&mut self, status: LinkStatus, live: bool) {
+        // Signed in: the typed password is in the OS keyring now.
+        if matches!(status, LinkStatus::Connected) && self.account().settings.xmpp.is_some() {
+            self.xmpp_form.password.clear();
+            self.xmpp_certificate = None;
+        }
         // Only a drop after being connected is news; the startup sequence
         // (Starting, Connecting, Connected) stays silent. An account that is
         // not on screen is never announced.
@@ -5817,6 +5878,10 @@ impl App {
             Refusal::Blocked => {
                 crate::i18n::gettext(self.locale, "Unblock this contact to send messages.")
             }
+            Refusal::Offline if self.is_xmpp() || self.is_teams() => crate::i18n::gettext(
+                self.locale,
+                "Not sent: there is no connection to the server.",
+            ),
             Refusal::Offline => crate::i18n::gettext(
                 self.locale,
                 "Not sent: ZapFast is not connected to WhatsApp.",
@@ -6726,7 +6791,7 @@ impl App {
         }
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
-        let text = self.settings.format_attendant_message(&text);
+        let text = self.account().settings.format_attendant_message(&text);
         self.backend.send(Command::SendText {
             chat,
             text,
@@ -6892,7 +6957,7 @@ impl App {
         let (caption, mentions) = self.encode_composer_mentions(&chat, caption);
         let caption = Some(caption)
             .filter(|text| !text.is_empty())
-            .map(|text| self.settings.format_attendant_message(&text));
+            .map(|text| self.account().settings.format_attendant_message(&text));
         let mut caption = caption;
         let mut mentions = mentions;
         self.emoji_start = None;
@@ -8508,12 +8573,14 @@ impl App {
                 }
             }
             Action::SetAttendantEnabled(enabled) => {
-                self.settings.attendant_enabled = enabled;
-                self.mark_settings_dirty();
+                let account = self.account_mut();
+                account.settings.attendant_enabled = enabled;
+                account.mark_settings_dirty();
             }
             Action::SetAttendantName(name) => {
-                self.settings.attendant_name = name;
-                self.mark_settings_dirty();
+                let account = self.account_mut();
+                account.settings.attendant_name = name;
+                account.mark_settings_dirty();
             }
             Action::SendFiles(paths) => {
                 self.stage_files(paths);
@@ -10121,7 +10188,10 @@ impl App {
             Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::SwitchAccount(id) => self.switch_account(&id),
             Action::CycleAccount(step) => self.cycle_account(step, Instant::now()),
-            Action::AddAccount => self.add_account(),
+            Action::AddAccount => self.add_account(NewAccount::WhatsApp),
+            Action::AddXmppAccount => self.add_account(NewAccount::Xmpp),
+            Action::AddTeamsAccount => self.add_account(NewAccount::Teams),
+            Action::XmppSignIn { trust } => self.xmpp_sign_in(trust),
             Action::CancelAddAccount => {
                 // Back to the account the window showed before; leaving an
                 // unlinked new account removes it.
@@ -21784,6 +21854,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn attendant_signature_belongs_to_one_number() {
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let mut app = App::headless(dirs.clone(), Settings::default()).0;
+        let second = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        app.accounts.push(second);
+        let ctx = egui::Context::default();
+        let chat = "fixture@s.whatsapp.net";
+
+        // The first number signs.
+        app.apply(Action::SetAttendantName("carlos".into()), &ctx);
+        app.apply(Action::SetAttendantEnabled(true), &ctx);
+        assert!(app.accounts[0].settings.attendant_enabled);
+        assert!(!app.accounts[1].settings.attendant_enabled);
+
+        // The second number, on screen, sends as written.
+        app.active = 1;
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.open_chat = Some(chat.into());
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "oi bom dia".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SendText { text, .. } if text == "oi bom dia"
+            )),
+            "another number does not carry the first number's signature"
+        );
+    }
+
     const PREVIEW_CHAT: &str = "fixture@s.whatsapp.net";
     const PREVIEW_URL: &str = "https://ex.com/a";
 
@@ -27287,7 +27401,7 @@ mod app_lock_tests {
         app.lock_app();
         app.maybe_notify(CHAT, &message);
         let shown = app.notifications.shown.last().unwrap();
-        assert_eq!(shown.title, "ZapFast");
+        assert_eq!(shown.title, "Parley Hub");
         assert_eq!(shown.body, "New message");
         assert_eq!(shown.picture, None);
         assert_eq!(
@@ -27322,7 +27436,7 @@ mod app_lock_tests {
         app.settings.notification_content = false;
         app.maybe_notify(CHAT, &message);
         let shown = app.notifications.shown.last().unwrap().clone();
-        assert_eq!(shown.title, "ZapFast");
+        assert_eq!(shown.title, "Parley Hub");
         assert_eq!(shown.body, "New message");
         assert_eq!(shown.picture, None);
         assert_eq!(shown.sound, app.settings.message_sound);

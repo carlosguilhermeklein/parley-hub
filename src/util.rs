@@ -803,13 +803,28 @@ const MARK: &[u8] = include_bytes!("../packaging/icons/zapfast.svg");
 const SMALL_MARK: &[u8] = include_bytes!("../packaging/icons/zapfast-small.svg");
 const SMALL_BELOW: usize = 40;
 
-/// Rasterizes the logo to straight-alpha RGBA.
+/// Parley Hub's icon, a raster drawing rather than ZapFast's SVG mark.
+const ICON: &[u8] = include_bytes!("../packaging/icons/parley-hub-1024.png");
+
+/// Scales Parley Hub's icon to straight-alpha RGBA.
 pub fn app_icon_rgba(size: usize) -> Vec<u8> {
-    let mark = if size < SMALL_BELOW { SMALL_MARK } else { MARK };
-    match render_mark(mark, size) {
-        Some(rgba) => rgba,
-        // Fall back to an accent disc if the embedded SVG cannot render.
-        None => plain_disc(size),
+    static DECODED: std::sync::OnceLock<Option<image::RgbaImage>> = std::sync::OnceLock::new();
+    let decoded = DECODED.get_or_init(|| {
+        image::load_from_memory_with_format(ICON, image::ImageFormat::Png)
+            .ok()
+            .map(|image| image.to_rgba8())
+    });
+    let side = size.max(1) as u32;
+    match decoded {
+        Some(icon) => {
+            image::imageops::resize(icon, side, side, image::imageops::FilterType::Lanczos3)
+                .into_raw()
+        }
+        // Fall back to ZapFast's mark, then an accent disc, if the PNG cannot decode.
+        None => {
+            let mark = if size < SMALL_BELOW { SMALL_MARK } else { MARK };
+            render_mark(mark, size).unwrap_or_else(|| plain_disc(size))
+        }
     }
 }
 

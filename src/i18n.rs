@@ -5,8 +5,39 @@
 //! English is both the source language and the fallback for any untranslated
 //! message. Only languages with a catalog are offered.
 
-pub use fastframe_i18n::{gettext, ngettext, pgettext};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+/// Parley Hub keeps ZapFast's catalogs and msgids, so upstream strings merge
+/// untouched; the app's name is swapped on the way out.
+fn brand(text: Cow<'static, str>) -> Cow<'static, str> {
+    if text.contains("ZapFast") {
+        Cow::Owned(text.replace("ZapFast", "Parley Hub"))
+    } else {
+        text
+    }
+}
+
+pub fn gettext<L: fastframe_i18n::Locale>(locale: L, source: &'static str) -> Cow<'static, str> {
+    brand(fastframe_i18n::gettext(locale, source))
+}
+
+pub fn pgettext<L: fastframe_i18n::Locale>(
+    locale: L,
+    context: &'static str,
+    source: &'static str,
+) -> Cow<'static, str> {
+    brand(fastframe_i18n::pgettext(locale, context, source))
+}
+
+pub fn ngettext<L: fastframe_i18n::Locale>(
+    locale: L,
+    singular: &'static str,
+    plural: &'static str,
+    count: u32,
+) -> Cow<'static, str> {
+    brand(fastframe_i18n::ngettext(locale, singular, plural, count))
+}
 
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
@@ -405,6 +436,16 @@ mod tests {
         let missing = "A string nobody has translated";
         assert_eq!(gettext(Locale::PortugueseBrazil, missing), missing);
         assert_eq!(gettext(Locale::German, missing), missing);
+    }
+
+    #[test]
+    fn the_app_name_is_parley_hub_in_every_language() {
+        assert_eq!(gettext(Locale::English, "ZapFast is locked"), "Parley Hub is locked");
+        assert_eq!(
+            gettext(Locale::PortugueseBrazil, "ZapFast is locked"),
+            "O Parley Hub está bloqueado"
+        );
+        assert_eq!(gettext(Locale::PortugueseBrazil, "Chats"), "Conversas");
     }
 
     /// Checks that private reply controls use dedicated translated catalog entries.
