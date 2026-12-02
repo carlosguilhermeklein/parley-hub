@@ -108,7 +108,9 @@ pub enum ChatKind {
 impl ChatKind {
     pub fn from_id(id: &str) -> Self {
         match id.rsplit('@').next() {
-            Some("g.us") => Self::Group,
+            // Teams' group chats and meetings live in threads; its one-to-one
+            // chats end in `@unq.gbl.spaces` and stay direct.
+            Some("g.us") | Some("thread.v2") | Some("thread.skype") => Self::Group,
             Some("newsletter") | Some("broadcast") => Self::Broadcast,
             _ => Self::Direct,
         }

@@ -67,8 +67,8 @@ pub enum Incoming {
         result: Result<String, String>,
     },
     Avatar { id: String, path: Option<PathBuf> },
-    /// People found in the directory: each one's id and name.
-    People(Vec<(String, String)>),
+    /// People found in the directory: each one's one-to-one chat and name.
+    People(Vec<(ChatId, String)>),
     /// A file sent from `path`: its message id on Teams and its caption, or
     /// why it was not sent.
     SentFile {
@@ -430,20 +430,7 @@ impl Worker {
                 path,
             }),
             Incoming::People(people) => {
-                let me = self.me();
-                let my_guid = me.strip_prefix("8:orgid:").unwrap_or(&me).to_owned();
-                for (guid, name) in people {
-                    if guid == my_guid {
-                        continue;
-                    }
-                    // A chat already open with them keeps its id, whichever
-                    // order Teams wrote their pair in.
-                    let id = self
-                        .contacts
-                        .keys()
-                        .find(|id| other_in_one_to_one(id, &my_guid).as_deref() == Some(guid.as_str()))
-                        .cloned()
-                        .unwrap_or_else(|| one_to_one_id(&my_guid, &guid));
+                for (id, name) in people {
                     let contact = Contact {
                         id,
                         full_name: Some(name),
@@ -580,6 +567,18 @@ fn chat_of(conversation: &str, me: &str) -> String {
 fn one_to_one_id(a: &str, b: &str) -> String {
     let (first, second) = if a <= b { (a, b) } else { (b, a) };
     format!("19:{first}_{second}@unq.gbl.spaces")
+}
+
+/// The same pair the other way round, which older chats may be filed under.
+fn reversed_one_to_one(chat: &str) -> String {
+    match chat
+        .strip_prefix("19:")
+        .and_then(|pair| pair.strip_suffix("@unq.gbl.spaces"))
+        .and_then(|pair| pair.split_once('_'))
+    {
+        Some((a, b)) => format!("19:{b}_{a}@unq.gbl.spaces"),
+        None => chat.to_owned(),
+    }
 }
 
 /// The other person's id in a one-to-one chat, `19:{a}_{b}@unq.gbl.spaces`.
@@ -886,6 +885,8 @@ async fn session(
                     // Off the session's loop: typing must not hold messages up.
                     let graph = teams_graph::Graph::new(session.clone());
                     let lookup = teams_chatsvc::UserProfiles::new(&session);
+                    let chats = teams_chatsvc::ChatListing::new(&session);
+                    let my_guid = my_guid.clone();
                     let commands = commands.clone();
                     tokio::spawn(async move {
                         let mut people: Vec<(String, String)> = graph
@@ -916,9 +917,26 @@ async fn session(
                                 people.push((guid, name));
                             }
                         }
+                        people.retain(|(guid, _)| *guid != my_guid);
                         if people.is_empty() {
                             return;
                         }
+                        // Each person's one-to-one chat: the one Teams already
+                        // has, in whichever order it wrote the pair, or a new one.
+                        let mut found = Vec::with_capacity(people.len());
+                        for (guid, name) in people.into_iter().take(8) {
+                            let sorted = one_to_one_id(&my_guid, &guid);
+                            let reversed = reversed_one_to_one(&sorted);
+                            let chat = if chats.conversation(&sorted).await.is_err()
+                                && chats.conversation(&reversed).await.is_ok()
+                            {
+                                reversed
+                            } else {
+                                sorted
+                            };
+                            found.push((chat, name));
+                        }
+                        let people = found;
                         let _ = commands.send(Command::TeamsIncoming {
                             generation,
                             incoming: Box::new(Incoming::People(people)),
@@ -1104,8 +1122,8 @@ async fn list_chats(
 ) -> Vec<ChatEntry> {
     let mut conversations = Vec::new();
     let mut url = listing.first_page_url(50);
-    // Two pages: the chats anyone still reads, without waiting on years of them.
-    for _ in 0..2 {
+    // Four pages: the chats anyone still reads, without waiting on years of them.
+    for _ in 0..4 {
         let Ok(page) = listing.page(&url).await else {
             break;
         };
@@ -1218,6 +1236,12 @@ mod tests {
         );
         // A chat not yet written in is named after its two members in order.
         assert_eq!(one_to_one_id("b", "a"), "19:a_b@unq.gbl.spaces");
+        assert_eq!(reversed_one_to_one("19:a_b@unq.gbl.spaces"), "19:b_a@unq.gbl.spaces");
+        // Group chats and meetings are groups; one-to-one chats are not.
+        use crate::model::ChatKind;
+        assert_eq!(ChatKind::from_id("19:x@thread.v2"), ChatKind::Group);
+        assert_eq!(ChatKind::from_id("19:meeting_x@thread.v2"), ChatKind::Group);
+        assert_eq!(ChatKind::from_id("19:a_b@unq.gbl.spaces"), ChatKind::Direct);
         assert_eq!(other_in_one_to_one(&one_to_one_id("me", "ana"), "me").as_deref(), Some("ana"));
         // The chat with ourselves is Teams' notes, both ways.
         assert_eq!(conversation_of("8:orgid:me", "8:orgid:me"), "48:notes");
