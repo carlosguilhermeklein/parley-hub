@@ -40,6 +40,8 @@ enum Out {
     },
     /// Someone's profile photo, saved at `path`.
     Photo { id: String, path: PathBuf },
+    /// People in the directory named like `query`.
+    SearchPeople { query: String },
     /// Tells Teams the chat is read up to `through_ms`.
     Read { chat: ChatId, through_ms: i64 },
     End,
@@ -65,6 +67,8 @@ pub enum Incoming {
         result: Result<String, String>,
     },
     Avatar { id: String, path: Option<PathBuf> },
+    /// People found in the directory: each one's id and name.
+    People(Vec<(String, String)>),
     /// A file sent from `path`: its message id on Teams and its caption, or
     /// why it was not sent.
     SentFile {
@@ -268,6 +272,9 @@ impl Worker {
                     path,
                 });
             }
+            Command::SearchPeople { query } => {
+                self.ask_teams(Out::SearchPeople { query });
+            }
             Command::FetchAvatar { id, full } => {
                 let path = self.avatar_file(&id, full);
                 if !self.ask_teams(Out::Photo { id: id.clone(), path }) {
@@ -422,6 +429,32 @@ impl Worker {
                 full: false,
                 path,
             }),
+            Incoming::People(people) => {
+                let me = self.me();
+                let my_guid = me.strip_prefix("8:orgid:").unwrap_or(&me).to_owned();
+                for (guid, name) in people {
+                    if guid == my_guid {
+                        continue;
+                    }
+                    // A chat already open with them keeps its id, whichever
+                    // order Teams wrote their pair in.
+                    let id = self
+                        .contacts
+                        .keys()
+                        .find(|id| other_in_one_to_one(id, &my_guid).as_deref() == Some(guid.as_str()))
+                        .cloned()
+                        .unwrap_or_else(|| one_to_one_id(&my_guid, &guid));
+                    let contact = Contact {
+                        id,
+                        full_name: Some(name),
+                        first_name: None,
+                        push_name: None,
+                    };
+                    let _ = self.archive.upsert_contact(&contact);
+                    self.contacts.insert(contact.id.clone(), contact);
+                }
+                self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+            }
             Incoming::SentFile {
                 chat,
                 path,
@@ -540,6 +573,13 @@ fn chat_of(conversation: &str, me: &str) -> String {
     } else {
         conversation.to_owned()
     }
+}
+
+/// The id of a one-to-one chat not yet written in: Teams names it after its
+/// two members in order, and creates it with the first message.
+fn one_to_one_id(a: &str, b: &str) -> String {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    format!("19:{first}_{second}@unq.gbl.spaces")
 }
 
 /// The other person's id in a one-to-one chat, `19:{a}_{b}@unq.gbl.spaces`.
@@ -842,6 +882,30 @@ async fn session(
                     let result = download(&session, &graph, &file, path).await;
                     let _ = commands.send(Command::Downloaded { card, chat, id, result });
                 }
+                Some(Out::SearchPeople { query }) => {
+                    // Off the session's loop: typing must not hold messages up.
+                    let graph = teams_graph::Graph::new(session.clone());
+                    let commands = commands.clone();
+                    tokio::spawn(async move {
+                        let Ok(users) = graph.search_people(&query).await else {
+                            return;
+                        };
+                        let people = users
+                            .into_iter()
+                            .map(|user| {
+                                let name = user
+                                    .display_name
+                                    .or(user.mail)
+                                    .unwrap_or_else(|| user.id.clone());
+                                (user.id, name)
+                            })
+                            .collect();
+                        let _ = commands.send(Command::TeamsIncoming {
+                            generation,
+                            incoming: Box::new(Incoming::People(people)),
+                        });
+                    });
+                }
                 Some(Out::Read { chat, through_ms }) => {
                     let horizon = teams_chatsvc::read_horizon::read_up_to(
                         chrono::DateTime::from_timestamp_millis(through_ms).unwrap_or_default(),
@@ -1133,6 +1197,9 @@ mod tests {
             other_in_one_to_one("19:me_ana@unq.gbl.spaces", "me").as_deref(),
             Some("ana")
         );
+        // A chat not yet written in is named after its two members in order.
+        assert_eq!(one_to_one_id("b", "a"), "19:a_b@unq.gbl.spaces");
+        assert_eq!(other_in_one_to_one(&one_to_one_id("me", "ana"), "me").as_deref(), Some("ana"));
         // The chat with ourselves is Teams' notes, both ways.
         assert_eq!(conversation_of("8:orgid:me", "8:orgid:me"), "48:notes");
         assert_eq!(conversation_of("19:x@thread.v2", "8:orgid:me"), "19:x@thread.v2");

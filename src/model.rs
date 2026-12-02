@@ -3454,6 +3454,8 @@ pub enum Action {
     AddXmppAccount,
     /// Starts signing a Microsoft Teams user in beside the accounts here.
     AddTeamsAccount,
+    /// Looks a name up in the Teams directory, for a Teams account.
+    SearchPeople(String),
     /// Signs the Openfire/Spark account on screen in with its form; `trust`
     /// pins the certificate the server just showed.
     XmppSignIn { trust: bool },

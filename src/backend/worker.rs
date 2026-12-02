@@ -7479,7 +7479,8 @@ impl Worker {
             // Only an Openfire/Spark account's worker takes these, before here.
             Command::XmppLogin { .. }
             | Command::XmppIncoming { .. }
-            | Command::TeamsIncoming { .. } => {}
+            | Command::TeamsIncoming { .. }
+            | Command::SearchPeople { .. } => {}
             Command::FetchBlocklist => self.fetch_blocklist(),
             Command::SetBlocked { chat, blocked } => self.set_blocked(chat, blocked),
             Command::BlocklistFetched { generation, result } => {

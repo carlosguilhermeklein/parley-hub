@@ -513,6 +513,10 @@ fn new_chat(app: &mut App, ui: &mut egui::Ui) {
         &search_hint,
         width,
     );
+    if search.changed() {
+        app.actions
+            .push(Action::SearchPeople(app.new_chat_search.clone()));
+    }
     if ui.memory(|memory| memory.focused().is_none()) {
         search.request_focus();
     }

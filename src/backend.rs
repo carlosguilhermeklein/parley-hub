@@ -1052,6 +1052,8 @@ pub enum Command {
         generation: u64,
         incoming: Box<worker::xmpp::Incoming>,
     },
+    /// Looks people up in the Teams directory, who then appear as contacts.
+    SearchPeople { query: String },
     /// What a Teams session reported; `generation` names the session.
     TeamsIncoming {
         generation: u64,

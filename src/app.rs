@@ -2128,6 +2128,18 @@ impl App {
             .send(Command::XmppLogin { account, password });
     }
 
+    /// Asks a Teams account's directory for people named like `query`, so
+    /// people never written to can be found; other accounts know only their
+    /// own contacts.
+    fn search_people(&self, query: &str) {
+        let query = query.trim();
+        if self.is_teams() && query.chars().count() >= 3 {
+            self.backend.send(Command::SearchPeople {
+                query: query.to_owned(),
+            });
+        }
+    }
+
     /// Adds an account of `kind` beside the ones here.
     fn add_account(&mut self, kind: NewAccount) {
         let id = self.roster.allocate();
@@ -9659,6 +9671,7 @@ impl App {
                 if !self.chat_lock_authenticated() && !self.secret_code_matched() {
                     self.close_locked_folder();
                 }
+                self.search_people(&query);
                 if query.is_empty() || self.locked_folder_open() || self.secret_code_matched() {
                     self.search_hits.clear();
                     self.search_due = None;
@@ -10191,6 +10204,7 @@ impl App {
             Action::AddAccount => self.add_account(NewAccount::WhatsApp),
             Action::AddXmppAccount => self.add_account(NewAccount::Xmpp),
             Action::AddTeamsAccount => self.add_account(NewAccount::Teams),
+            Action::SearchPeople(query) => self.search_people(&query),
             Action::XmppSignIn { trust } => self.xmpp_sign_in(trust),
             Action::CancelAddAccount => {
                 // Back to the account the window showed before; leaving an
