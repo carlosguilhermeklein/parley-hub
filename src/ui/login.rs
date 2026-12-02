@@ -205,11 +205,12 @@ fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
     use crate::i18n::gettext;
     let palette = app.palette;
     let locale = app.locale;
-    // A saved account fills the form again; the password is never kept here.
-    if let Some(saved) = app.account().settings.xmpp.clone()
-        && app.xmpp_form.jid.is_empty()
-        && app.xmpp_form.host.is_empty()
+    // A saved account fills the form once; the password is never kept here.
+    // Filling it on every frame would undo what is typed or switched.
+    if !app.xmpp_form.filled
+        && let Some(saved) = app.account().settings.xmpp.clone()
     {
+        app.xmpp_form.filled = true;
         app.xmpp_form.jid = saved.jid;
         app.xmpp_form.system_user = saved.system_user;
         app.xmpp_form.host = saved.host;

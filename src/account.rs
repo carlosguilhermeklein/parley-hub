@@ -22,6 +22,8 @@ use crate::settings::AccountSettings;
 /// the worker, which saves it in the OS keyring once it signs in.
 #[derive(Default)]
 pub struct XmppForm {
+    /// Whether the saved account has been put in the form.
+    pub filled: bool,
     pub jid: String,
     pub system_user: bool,
     pub host: String,
