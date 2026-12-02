@@ -885,12 +885,13 @@ async fn session(
                 Some(Out::SearchPeople { query }) => {
                     // Off the session's loop: typing must not hold messages up.
                     let graph = teams_graph::Graph::new(session.clone());
+                    let lookup = teams_chatsvc::UserProfiles::new(&session);
                     let commands = commands.clone();
                     tokio::spawn(async move {
-                        let Ok(users) = graph.search_people(&query).await else {
-                            return;
-                        };
-                        let people = users
+                        let mut people: Vec<(String, String)> = graph
+                            .search_people(&query)
+                            .await
+                            .unwrap_or_default()
                             .into_iter()
                             .map(|user| {
                                 let name = user
@@ -900,6 +901,24 @@ async fn session(
                                 (user.id, name)
                             })
                             .collect();
+                        // Teams finds someone of another organization only by
+                        // their full address, as its own search box does.
+                        if query.contains('@') {
+                            for profile in lookup.search_external(&query).await.unwrap_or_default() {
+                                let guid = profile.user_id.rsplit(':').next().unwrap_or_default().to_owned();
+                                if guid.is_empty() || people.iter().any(|(id, _)| *id == guid) {
+                                    continue;
+                                }
+                                let name = profile
+                                    .display_name
+                                    .or(profile.email)
+                                    .unwrap_or_else(|| query.clone());
+                                people.push((guid, name));
+                            }
+                        }
+                        if people.is_empty() {
+                            return;
+                        }
                         let _ = commands.send(Command::TeamsIncoming {
                             generation,
                             incoming: Box::new(Incoming::People(people)),
