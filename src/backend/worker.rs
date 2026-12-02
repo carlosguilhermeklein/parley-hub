@@ -65,6 +65,7 @@ mod sticker_pace;
 mod stickers;
 #[cfg(test)]
 mod write_batching;
+pub(crate) mod xmpp;
 
 use super::{
     Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
@@ -890,6 +891,7 @@ pub async fn run(
     commands: mpsc::UnboundedSender<Command>,
     mut inbox: mpsc::UnboundedReceiver<Command>,
     waker: Waker,
+    xmpp: Option<crate::settings::XmppAccount>,
 ) {
     let archive = loop {
         let path = dirs.archive_db();
@@ -939,7 +941,9 @@ pub async fn run(
         .ok()
         .flatten()
         .as_deref()
-        == Some("complete");
+        == Some("complete")
+        // No WhatsApp sync will confirm an Openfire/Spark account's chats.
+        || xmpp.is_some();
     // Only an archive filled before lock state was mirrored needs its lock
     // state rebuilt from a snapshot; a new link receives it with the first sync.
     let privacy_snapshot =
@@ -1026,6 +1030,7 @@ pub async fn run(
         waker,
         archive,
         client: None,
+        xmpp: xmpp.map(xmpp::State::new),
         handle: None,
         call: None,
         phone_only_calls: Vec::new(),
@@ -1135,7 +1140,11 @@ pub async fn run(
     // file never is: a favourite fetched when the process died would
     // otherwise stay there forever, this folder having no other sweep.
     discard_attachment_staging(&worker.dirs.saved_sticker_dir());
-    worker.start_bot().await;
+    if worker.xmpp.is_some() {
+        worker.start_xmpp();
+    } else {
+        worker.start_bot().await;
+    }
     let mut wa_events = wa_events;
     let mut tick = tokio::time::interval(link_watch::CHECK_INTERVAL);
     'commands: loop {
@@ -1242,6 +1251,7 @@ pub async fn run(
     }
     worker.stop_chat_export().await;
     worker.shutdown_call().await;
+    worker.stop_xmpp();
     worker.stop_bot().await;
 }
 
@@ -1585,6 +1595,8 @@ struct Worker {
     waker: Waker,
     archive: Archive,
     client: Option<Arc<Client>>,
+    /// Set for an Openfire/Spark account, which never starts WhatsApp.
+    xmpp: Option<xmpp::State>,
     handle: Option<BotHandle>,
     wa_sender: mpsc::UnboundedSender<RuntimeEvent>,
     me_pn: Option<String>,
@@ -7395,6 +7407,14 @@ impl Worker {
 
     /// Applies a UI or task command after checking current send permissions.
     async fn handle_command(&mut self, command: Command) {
+        let command = if self.xmpp.is_some() {
+            match self.xmpp_command(command) {
+                Some(command) => command,
+                None => return,
+            }
+        } else {
+            command
+        };
         let destination = match &command {
             Command::SendText { chat, .. }
             | Command::ReplyInteractive { chat, .. }
@@ -7442,6 +7462,8 @@ impl Worker {
             return;
         }
         match command {
+            // Only an Openfire/Spark account's worker takes these, before here.
+            Command::XmppLogin { .. } | Command::XmppIncoming { .. } => {}
             Command::FetchBlocklist => self.fetch_blocklist(),
             Command::SetBlocked { chat, blocked } => self.set_blocked(chat, blocked),
             Command::BlocklistFetched { generation, result } => {
@@ -20706,6 +20728,7 @@ mod receipt_tests {
             waker: Waker::default(),
             archive: Archive::in_memory().expect("archive"),
             client: None,
+            xmpp: None,
             handle: None,
             call: None,
             phone_only_calls: Vec::new(),

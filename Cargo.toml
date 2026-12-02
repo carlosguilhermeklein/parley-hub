@@ -112,6 +112,13 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # The TLS stack behind reqwest, ureq and the protocol, for its ring provider.
 # Already in the tree at this version.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Openfire/Spark accounts. No built-in connectors: Parley Hub brings its own
+# STARTTLS connector that pins the server certificate. tokio-rustls and sasl
+# are only named for that connector; tokio-xmpp already pulls them in.
+tokio-xmpp = { version = "6", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+sasl = "0.5"
+futures = "0.3"
 qrcode = { version = "0.14", default-features = false }
 # Downloads profile pictures. The protocol library already includes this crate
 # and TLS stack.

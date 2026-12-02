@@ -170,6 +170,14 @@ fn menu(app: &mut App, button: &egui::Response) {
             ) {
                 app.actions.push(Action::AddAccount);
             }
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add Openfire / Spark account"),
+            ) {
+                app.actions.push(Action::AddXmppAccount);
+            }
         });
 }
 

@@ -87,7 +87,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // The open chat's composer records its rect again below, if there is one.
     ctx.data_mut(|data| data.remove::<egui::Rect>(composer_rect_id()));
     titlebar_strip(app, ui);
-    if !app.is_linked() {
+    if !app.is_linked() || app.xmpp_needs_sign_in() {
         login::show(app, ui);
         accounts::corner(app, ctx);
         dialogs::show(app, ctx);

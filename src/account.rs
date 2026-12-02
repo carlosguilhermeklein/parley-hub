@@ -18,7 +18,17 @@ use crate::model::{
 use crate::paths::{AccountDirs, AppDirs};
 use crate::settings::AccountSettings;
 
-/// One WhatsApp account's runtime state.
+/// What the Openfire/Spark sign-in form holds. The password leaves it for
+/// the worker, which saves it in the OS keyring once it signs in.
+#[derive(Default)]
+pub struct XmppForm {
+    pub jid: String,
+    pub host: String,
+    pub port: String,
+    pub password: String,
+}
+
+/// One account's runtime state: a WhatsApp number or an Openfire/Spark user.
 pub struct Account {
     pub id: AccountId,
     pub dirs: AccountDirs,
@@ -152,6 +162,10 @@ pub struct Account {
     pub calls_search: String,
     /// What the new-call list's search field holds.
     pub new_call_search: String,
+    /// The Openfire/Spark sign-in form, while it is shown.
+    pub xmpp_form: XmppForm,
+    /// A server certificate the person has yet to trust, as its SHA-256.
+    pub xmpp_certificate: Option<String>,
 }
 
 impl Account {
@@ -263,6 +277,8 @@ impl Account {
             new_call: false,
             calls_search: String::new(),
             new_call_search: String::new(),
+            xmpp_form: XmppForm::default(),
+            xmpp_certificate: None,
         }
     }
 
@@ -289,7 +305,7 @@ impl Account {
             AccountSettings::default()
         };
         resolve_wallpaper_path(&dirs, &mut settings);
-        let backend = Backend::spawn(dirs.clone(), waker.clone());
+        let backend = Backend::spawn(dirs.clone(), waker.clone(), settings.xmpp.clone());
         Ok(Self::new(id, dirs, settings, backend))
     }
 
@@ -310,6 +326,16 @@ impl Account {
             self.link,
             LinkStatus::Connected | LinkStatus::Connecting | LinkStatus::Disconnected { .. }
         ) || (!self.chats.is_empty() && !matches!(self.link, LinkStatus::LoggedOut))
+    }
+
+    /// An Openfire/Spark account waiting on its sign-in form, chats or not:
+    /// a refused password has to be typed again before anything else works.
+    pub fn xmpp_needs_sign_in(&self) -> bool {
+        self.settings.xmpp.is_some()
+            && matches!(
+                self.link,
+                LinkStatus::Unlinked { .. } | LinkStatus::Failed(_) | LinkStatus::LoggedOut
+            )
     }
 
     /// The taskbar count: unarchived, unmuted, unlocked chats that look

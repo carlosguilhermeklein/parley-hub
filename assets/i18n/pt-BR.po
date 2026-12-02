@@ -4166,3 +4166,52 @@ msgstr ""
 
 #~ msgid "Next pinned message"
 #~ msgstr "Próxima mensagem fixada"
+
+#: src/ui/login.rs
+msgid "Sign in to Openfire / Spark."
+msgstr "Entre no Openfire / Spark."
+
+#: src/ui/login.rs
+msgid "User"
+msgstr "Usuário"
+
+#: src/ui/login.rs
+msgid "Server address (empty uses the user's server)"
+msgstr "Endereço do servidor (vazio usa o servidor do usuário)"
+
+#: src/ui/login.rs
+msgid "Port"
+msgstr "Porta"
+
+#: src/ui/login.rs
+msgid ""
+"The server showed a certificate this computer does not trust yet. Check with "
+"your IT team that its fingerprint is:"
+msgstr ""
+"O servidor apresentou um certificado em que este computador ainda não confia. "
+"Confirme com a TI que a impressão digital dele é:"
+
+#: src/ui/login.rs
+msgid "Trust and sign in"
+msgstr "Confiar e entrar"
+
+#: src/ui/login.rs
+msgid "Signing in…"
+msgstr "Entrando…"
+
+#: src/ui/login.rs
+msgid "Sign in"
+msgstr "Entrar"
+
+#: src/ui/login.rs
+msgid "The server refused this user name or password."
+msgstr "O servidor recusou este usuário ou senha."
+
+#: src/ui/login.rs
+#, rust-format
+msgid "Could not sign in: {reason}"
+msgstr "Não foi possível entrar: {reason}"
+
+#: src/ui/accounts.rs
+msgid "Add Openfire / Spark account"
+msgstr "Adicionar conta Openfire / Spark"

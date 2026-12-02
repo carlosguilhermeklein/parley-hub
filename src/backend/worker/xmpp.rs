@@ -1,0 +1,829 @@
+//! Openfire/Spark accounts over XMPP.
+//!
+//! The worker keeps its archive, its chat list and every command that needs
+//! no network; this module stands in for WhatsApp's connection. A session
+//! runs on its own task: a STARTTLS connection that trusts only the pinned
+//! server certificate, the roster as contacts, presence, and one-to-one text.
+//! What it hears comes back to the worker as `Command::XmppIncoming`.
+
+use std::borrow::Cow;
+use std::io;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use futures::{SinkExt, StreamExt};
+use sasl::common::{ChannelBinding, Credentials};
+use sha2::{Digest, Sha256};
+use tokio::io::BufStream;
+use tokio::net::TcpStream;
+use tokio_xmpp::connect::ServerConnector;
+use tokio_xmpp::error::{Error as XmppError, ProtocolError};
+use tokio_xmpp::jid::{BareJid, Jid};
+use tokio_xmpp::parsers::delay::Delay;
+use tokio_xmpp::parsers::iq::Iq;
+use tokio_xmpp::parsers::message::{Id, Lang, Message as XmppMessage, MessageType};
+use tokio_xmpp::parsers::presence::{Presence, Type as PresenceType};
+use tokio_xmpp::parsers::roster::Roster;
+use tokio_xmpp::parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+use tokio_xmpp::parsers::{ns, starttls};
+use tokio_xmpp::rustls;
+use tokio_xmpp::xmlstream::{
+    FallibleStreamElement, PendingFeaturesRecv, ReadError, StreamHeader, Timeouts, XmppStreamElement,
+    initiate_stream,
+};
+use tokio_xmpp::{Client, Event as XmppEvent, IqRequest, IqResponse, Stanza};
+
+use super::*;
+use crate::settings::XmppAccount;
+
+/// How long signing in may take before it counts as unreachable.
+const SIGN_IN_PATIENCE: Duration = Duration::from_secs(20);
+/// How long a message may wait for the connection before it counts as failed.
+const SEND_PATIENCE: Duration = Duration::from_secs(15);
+/// Wait before signing in again after the server could not be reached.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// The Openfire/Spark side of a worker.
+#[derive(Debug, Default)]
+pub(super) struct State {
+    account: XmppAccount,
+    /// Names the running session; reports from an older one are ignored.
+    generation: u64,
+    out: Option<mpsc::UnboundedSender<Out>>,
+    /// A password typed into the sign-in form, saved once it has signed in.
+    unsaved_password: Option<String>,
+}
+
+impl State {
+    pub(super) fn new(account: XmppAccount) -> Self {
+        Self {
+            account,
+            ..Self::default()
+        }
+    }
+}
+
+/// What the worker asks of a session.
+enum Out {
+    Send {
+        stanza: Stanza,
+        chat: ChatId,
+        id: String,
+    },
+    End,
+}
+
+/// What a session reports to the worker.
+#[derive(Debug)]
+pub enum Incoming {
+    /// Signed in as this bare JID.
+    Online { jid: String },
+    /// The session ended before signing in.
+    Failed(Failure),
+    Roster(Vec<Contact>),
+    Message {
+        chat: ChatId,
+        id: String,
+        body: String,
+        timestamp: i64,
+    },
+    Presence { id: String, online: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The server showed a certificate other than the pinned one: its SHA-256.
+    Certificate(String),
+    /// The server refused the user name or password.
+    Auth,
+    /// The server could not be reached, or the account is not valid.
+    Network(String),
+}
+
+impl Worker {
+    /// Signs in with the saved password, or asks for the sign-in form.
+    pub(super) fn start_xmpp(&mut self) {
+        let Some(state) = &self.xmpp else {
+            return;
+        };
+        let account = state.account.clone();
+        if account.jid.trim().is_empty() || account.pinned_sha256.is_none() {
+            self.ask_xmpp_sign_in();
+            return;
+        }
+        match crate::archive::xmpp_password(&self.dirs.archive_db()) {
+            Ok(Some(password)) => self.connect_xmpp(account, password),
+            Ok(None) => self.ask_xmpp_sign_in(),
+            Err(error) => self.set_status(LinkStatus::Failed(format!("{error:#}"))),
+        }
+    }
+
+    fn ask_xmpp_sign_in(&mut self) {
+        self.set_status(LinkStatus::Unlinked {
+            qr: None,
+            pair_code: None,
+            pairing_phone: None,
+        });
+    }
+
+    fn connect_xmpp(&mut self, account: XmppAccount, password: String) {
+        self.stop_xmpp();
+        let Some(state) = self.xmpp.as_mut() else {
+            return;
+        };
+        state.generation += 1;
+        state.account = account.clone();
+        let (out, requests) = mpsc::unbounded_channel();
+        state.out = Some(out);
+        let generation = state.generation;
+        self.set_status(LinkStatus::Connecting);
+        tokio::spawn(session(
+            generation,
+            account,
+            password,
+            self.commands.clone(),
+            requests,
+        ));
+    }
+
+    pub(super) fn stop_xmpp(&mut self) {
+        if let Some(state) = self.xmpp.as_mut()
+            && let Some(out) = state.out.take()
+        {
+            let _ = out.send(Out::End);
+        }
+    }
+
+    fn forget_xmpp_password(&mut self) {
+        if let Err(error) = crate::archive::forget_xmpp_password(&self.dirs.archive_db()) {
+            log::warn!("could not delete the saved password: {error:#}");
+        }
+    }
+
+    /// Takes the commands an Openfire/Spark account answers itself. The rest
+    /// go back to the worker's own handling, which works without WhatsApp.
+    pub(super) fn xmpp_command(&mut self, command: Command) -> Option<Command> {
+        match command {
+            Command::XmppLogin { account, password } => {
+                if let Some(state) = self.xmpp.as_mut() {
+                    state.unsaved_password = Some(password.0.clone());
+                }
+                self.connect_xmpp(account, password.0);
+            }
+            Command::XmppIncoming {
+                generation,
+                incoming,
+            } => {
+                if self
+                    .xmpp
+                    .as_ref()
+                    .is_some_and(|state| state.generation == generation)
+                {
+                    self.xmpp_incoming(*incoming);
+                }
+            }
+            Command::SendText { chat, text, .. } => self.xmpp_send_text(chat, text),
+            Command::Reconnect | Command::Relink => self.start_xmpp(),
+            Command::Unlink => {
+                self.stop_xmpp();
+                self.forget_xmpp_password();
+                self.ask_xmpp_sign_in();
+            }
+            Command::RemoveAccount => {
+                self.stop_xmpp();
+                self.forget_xmpp_password();
+                self.emit(Event::AccountRemoved);
+            }
+            // No server history yet: what is here is all there is.
+            Command::FetchOlder { chat, .. } => self.emit(Event::OlderFetched {
+                chat,
+                more: false,
+                silent: true,
+            }),
+            Command::MarkRead { chat, .. } => {
+                let _ = self.archive.mark_read(&chat);
+                self.emit_chat(&chat);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn xmpp_incoming(&mut self, incoming: Incoming) {
+        match incoming {
+            Incoming::Online { jid } => {
+                if let Some(password) = self
+                    .xmpp
+                    .as_mut()
+                    .and_then(|state| state.unsaved_password.take())
+                    && let Err(error) =
+                        crate::archive::set_xmpp_password(&self.dirs.archive_db(), &password)
+                {
+                    self.emit(Event::Error(format!("{error:#}")));
+                }
+                for key in ["me_pn", "me_name"] {
+                    let _ = self.archive.set_meta(key, &jid);
+                }
+                self.me_pn = Some(jid.clone());
+                self.me_name = Some(jid);
+                self.emit(self.me_event());
+                self.set_status(LinkStatus::Connected);
+            }
+            Incoming::Failed(failure) => {
+                // A failure while the form is open is the form's to show.
+                let typed = self
+                    .xmpp
+                    .as_mut()
+                    .map(|state| {
+                        state.out = None;
+                        state.unsaved_password.take().is_some()
+                    })
+                    .unwrap_or_default();
+                match failure {
+                    Failure::Certificate(sha256) => {
+                        self.emit(Event::XmppCertificate { sha256 });
+                        self.ask_xmpp_sign_in();
+                    }
+                    Failure::Auth => self.set_status(LinkStatus::Failed(
+                        "The server refused this user name or password.".to_owned(),
+                    )),
+                    Failure::Network(reason) if typed => self.set_status(LinkStatus::Failed(
+                        format!("Could not sign in: {reason}"),
+                    )),
+                    Failure::Network(reason) => {
+                        self.set_status(LinkStatus::Disconnected { reason });
+                        let commands = self.commands.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(RETRY_AFTER).await;
+                            let _ = commands.send(Command::Reconnect);
+                        });
+                    }
+                }
+            }
+            Incoming::Roster(contacts) => {
+                for contact in contacts {
+                    let _ = self.archive.upsert_contact(&contact);
+                    self.contacts.insert(contact.id.clone(), contact);
+                }
+                self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+            }
+            Incoming::Message {
+                chat,
+                id,
+                body,
+                timestamp,
+            } => {
+                let message = Message {
+                    id,
+                    chat: chat.clone(),
+                    sender: chat,
+                    sender_name: None,
+                    from_me: false,
+                    timestamp,
+                    history_order: None,
+                    content: Content::text(body),
+                    status: Delivery::None,
+                    delivered_at: None,
+                    read_at: None,
+                    quoted: None,
+                    reactions: Vec::new(),
+                    edited: false,
+                    mentions: Vec::new(),
+                    forwarded: false,
+                    thumbnail: None,
+                };
+                self.store_message(message, None, None);
+            }
+            Incoming::Presence { id, online } => self.emit(Event::Presence {
+                id,
+                online,
+                last_seen: None,
+            }),
+        }
+    }
+
+    fn xmpp_send_text(&mut self, chat: ChatId, text: String) {
+        let out = self.xmpp.as_ref().and_then(|state| state.out.clone());
+        let (Some(out), Ok(to)) = (out, BareJid::new(&chat)) else {
+            self.refuse(chat, None, Unsent::Text(text), Refusal::Offline);
+            return;
+        };
+        let id = new_id();
+        let mut stanza = XmppMessage::chat(Some(Jid::from(to))).with_body(Lang::new(), text.clone());
+        stanza.id = Some(Id(id.clone()));
+        let row = Message {
+            id: id.clone(),
+            chat: chat.clone(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            history_order: None,
+            content: Content::text(text),
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        self.store_message(row, None, None);
+        // XMPP has no server ack to wait for: `Command::Sent` settles it.
+        self.awaiting_ack.remove(&id);
+        let _ = out.send(Out::Send {
+            stanza: stanza.into(),
+            chat,
+            id,
+        });
+    }
+}
+
+fn new_id() -> String {
+    format!("{:016x}", rand::random::<u64>())
+}
+
+/// A certificate fingerprint as `AB:CD:…`, the way `openssl x509 -fingerprint` prints it.
+pub fn fingerprint(der: &[u8]) -> String {
+    Sha256::digest(der)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// A pasted or saved fingerprint in [`fingerprint`]'s form, whatever its
+/// case and separators.
+pub fn normalize_fingerprint(text: &str) -> String {
+    let hex: Vec<char> = text
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .map(|digit| digit.to_ascii_uppercase())
+        .collect();
+    hex.chunks(2)
+        .map(|pair| pair.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Runs one session until the worker ends it.
+async fn session(
+    generation: u64,
+    account: XmppAccount,
+    password: String,
+    commands: mpsc::UnboundedSender<Command>,
+    mut requests: mpsc::UnboundedReceiver<Out>,
+) {
+    let report = |incoming: Incoming| {
+        let _ = commands.send(Command::XmppIncoming {
+            generation,
+            incoming: Box::new(incoming),
+        });
+    };
+    let jid = match BareJid::new(account.jid.trim()) {
+        Ok(jid) if jid.node().is_some() => jid,
+        _ => {
+            report(Incoming::Failed(Failure::Network(format!(
+                "\"{}\" is not a valid user (use name@server)",
+                account.jid.trim()
+            ))));
+            return;
+        }
+    };
+    let connector = match PinnedStartTls::new(&account) {
+        Ok(connector) => connector,
+        Err(error) => {
+            report(Incoming::Failed(Failure::Network(error)));
+            return;
+        }
+    };
+    // tokio-xmpp retries a refused password forever and never says so: one
+    // sign-in of our own first tells the person what went wrong.
+    if let Err(failure) = sign_in_once(&connector, &jid, &password).await {
+        report(Incoming::Failed(failure));
+        return;
+    }
+    let mut client = Client::new_with_connector(jid, password, connector, Timeouts::default());
+    loop {
+        tokio::select! {
+            event = client.next() => {
+                let Some(event) = event else { break };
+                match event {
+                    XmppEvent::Online { bound_jid, .. } => {
+                        // Every connection that was not resumed starts afresh.
+                        report(Incoming::Online { jid: bound_jid.to_bare().to_string() });
+                        let _ = client.send_stanza(Presence::available().into()).await;
+                        let roster = client
+                            .send_iq(None, IqRequest::Get(Roster { ver: None, items: Vec::new() }.into()))
+                            .await;
+                        let commands = commands.clone();
+                        tokio::spawn(async move {
+                            if let Ok(IqResponse::Result(Some(element))) = roster.await
+                                && let Ok(roster) = Roster::try_from(element)
+                            {
+                                let contacts = roster.items.into_iter().map(|item| Contact {
+                                    id: item.jid.to_string(),
+                                    full_name: item.name.filter(|name| !name.trim().is_empty()),
+                                    first_name: None,
+                                    push_name: None,
+                                }).collect();
+                                let _ = commands.send(Command::XmppIncoming {
+                                    generation,
+                                    incoming: Box::new(Incoming::Roster(contacts)),
+                                });
+                            }
+                        });
+                    }
+                    XmppEvent::Stanza(stanza) => {
+                        if let Some(reply) = received(stanza, &report) {
+                            let _ = client.send_stanza(reply).await;
+                        }
+                    }
+                    XmppEvent::Disconnected(error) => log::warn!("xmpp: {error}"),
+                }
+            }
+            request = requests.recv() => match request {
+                Some(Out::Send { stanza, chat, id }) => {
+                    // shortcut: a message that times out offline is marked failed though the
+                    // library may still send it after reconnecting; track the token once
+                    // delivery receipts arrive.
+                    let error = match tokio::time::timeout(SEND_PATIENCE, client.send_stanza(stanza)).await {
+                        Ok(Ok(_)) => None,
+                        Ok(Err(error)) => Some(error.to_string()),
+                        Err(_) => Some("no connection to the server".to_owned()),
+                    };
+                    let _ = commands.send(Command::Sent { chat, id, error });
+                }
+                Some(Out::End) | None => {
+                    let _ = client.send_end().await;
+                    break;
+                }
+            },
+        }
+    }
+}
+
+/// Reports what a stanza says, returning the reply it needs, if any.
+fn received(stanza: Stanza, report: &dyn Fn(Incoming)) -> Option<Stanza> {
+    match stanza {
+        Stanza::Message(mut message) => {
+            if !matches!(message.type_, MessageType::Chat | MessageType::Normal) {
+                return None;
+            }
+            let chat = message.from.as_ref()?.to_bare().to_string();
+            let (_, body) = message.get_best_body_cloned(Vec::new())?;
+            if body.trim().is_empty() {
+                return None;
+            }
+            // Messages kept while this account was offline carry when they were sent.
+            let timestamp = message
+                .extract_payload::<Delay>()
+                .ok()
+                .flatten()
+                .map_or_else(crate::util::now, |delay| delay.stamp.0.timestamp());
+            let id = message
+                .id
+                .as_ref()
+                .map(|id| id.0.clone())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(new_id);
+            report(Incoming::Message {
+                chat,
+                id,
+                body,
+                timestamp,
+            });
+            None
+        }
+        Stanza::Presence(presence) => {
+            let id = presence.from.as_ref()?.to_bare().to_string();
+            let online = match presence.type_ {
+                PresenceType::None => true,
+                PresenceType::Unavailable => false,
+                _ => return None,
+            };
+            report(Incoming::Presence { id, online });
+            None
+        }
+        Stanza::Iq(iq) => answer(iq),
+    }
+}
+
+/// Answers a request from the server: pings (Openfire drops a client that
+/// does not answer them) and roster pushes are acknowledged, anything else
+/// is refused, as XMPP requires.
+fn answer(iq: Iq) -> Option<Stanza> {
+    let (from, id, payload, get) = match iq {
+        Iq::Get {
+            from, id, payload, ..
+        } => (from, id, payload, true),
+        Iq::Set {
+            from, id, payload, ..
+        } => (from, id, payload, false),
+        Iq::Result { .. } | Iq::Error { .. } => return None,
+    };
+    let known = if get {
+        payload.is("ping", ns::PING)
+    } else {
+        payload.is("query", ns::ROSTER)
+    };
+    let reply = if known {
+        Iq::Result {
+            from: None,
+            to: from,
+            id,
+            payload: None,
+        }
+    } else {
+        Iq::Error {
+            from: None,
+            to: from,
+            id,
+            error: StanzaError::new(
+                ErrorType::Cancel,
+                DefinedCondition::ServiceUnavailable,
+                "en",
+                "Not supported",
+            ),
+            payload: None,
+        }
+    };
+    Some(reply.into())
+}
+
+/// Signs in and out once, sorting a failure into what the person can fix.
+async fn sign_in_once(
+    connector: &PinnedStartTls,
+    jid: &BareJid,
+    password: &str,
+) -> Result<(), Failure> {
+    let full = Jid::from(jid.clone());
+    let attempt = async {
+        let (pending, binding) = connector
+            .connect(&full, ns::JABBER_CLIENT, Timeouts::default())
+            .await?;
+        let (features, stream) = pending.recv_features::<FallibleStreamElement>().await?;
+        let credentials = Credentials::default()
+            .with_username(jid.node().map(|node| node.as_str()).unwrap_or_default())
+            .with_password(password)
+            .with_channel_binding(binding);
+        tokio_xmpp::client_login(stream, features.sasl_mechanisms, credentials).await?;
+        Ok::<(), XmppError>(())
+    };
+    match tokio::time::timeout(SIGN_IN_PATIENCE, attempt).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(XmppError::Auth(_))) => Err(Failure::Auth),
+        Ok(Err(error)) => match connector.unpinned_certificate() {
+            Some(seen) => Err(Failure::Certificate(seen)),
+            None => Err(Failure::Network(error.to_string())),
+        },
+        Err(_) => Err(Failure::Network(
+            "the server did not answer in time".to_owned(),
+        )),
+    }
+}
+
+/// STARTTLS to a fixed host and port, trusting only the pinned certificate.
+/// tokio-xmpp's own connectors check certificates against public roots, which
+/// an Openfire with a self-signed (and possibly expired) certificate never passes.
+#[derive(Clone, Debug)]
+struct PinnedStartTls {
+    host: String,
+    port: u16,
+    tls: Arc<rustls::ClientConfig>,
+    pin: Option<String>,
+    /// The fingerprint the server last showed.
+    seen: Arc<StdMutex<Option<String>>>,
+}
+
+impl PinnedStartTls {
+    fn new(account: &XmppAccount) -> Result<Self, String> {
+        let (host, port) = account.address();
+        let pin = account.pinned_sha256.as_deref().map(normalize_fingerprint);
+        let seen = Arc::new(StdMutex::new(None));
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = PinVerifier {
+            pin: pin.clone(),
+            seen: seen.clone(),
+            provider: provider.clone(),
+        };
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| error.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        Ok(Self {
+            host,
+            port,
+            tls: Arc::new(tls),
+            pin,
+            seen,
+        })
+    }
+
+    /// The certificate the server showed, when it is not the pinned one.
+    fn unpinned_certificate(&self) -> Option<String> {
+        let seen = self.seen.lock().ok()?.clone()?;
+        (self.pin.as_deref() != Some(seen.as_str())).then_some(seen)
+    }
+}
+
+impl ServerConnector for PinnedStartTls {
+    type Stream = BufStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+    async fn connect(
+        &self,
+        jid: &Jid,
+        ns: &'static str,
+        timeouts: Timeouts,
+    ) -> Result<(PendingFeaturesRecv<Self::Stream>, ChannelBinding), XmppError> {
+        let domain = jid.domain().as_str().to_owned();
+        let header = || StreamHeader {
+            to: Some(Cow::Owned(domain.clone())),
+            from: None,
+            id: None,
+        };
+        let tcp = BufStream::new(TcpStream::connect((self.host.as_str(), self.port)).await?);
+        let (features, mut stream) = initiate_stream(tcp, ns, header(), timeouts)
+            .await?
+            .recv_features::<FallibleStreamElement>()
+            .await?;
+        if !features.can_starttls() {
+            return Err(ProtocolError::NoTls.into());
+        }
+        stream
+            .send(&XmppStreamElement::Starttls(starttls::Nonza::Request(
+                starttls::Request,
+            )))
+            .await?;
+        loop {
+            match stream
+                .next()
+                .await
+                .map(|element| element.map(|element| element.into_read_error()).flatten())
+            {
+                Some(Ok(XmppStreamElement::Starttls(starttls::Nonza::Proceed(_)))) => break,
+                Some(Ok(_)) | Some(Err(ReadError::SoftTimeout)) => {}
+                Some(Err(ReadError::HardError(error))) => return Err(error.into()),
+                Some(Err(ReadError::ParseError(error))) => {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, error).into());
+                }
+                None | Some(Err(ReadError::StreamFooterReceived)) => {
+                    return Err(XmppError::Disconnected);
+                }
+            }
+        }
+        let tcp = stream.into_inner().into_inner();
+        let name = rustls::pki_types::ServerName::try_from(domain.clone())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let tls = tokio_rustls::TlsConnector::from(self.tls.clone())
+            .connect(name, tcp)
+            .await?;
+        Ok((
+            initiate_stream(BufStream::new(tls), ns, header(), timeouts).await?,
+            ChannelBinding::None,
+        ))
+    }
+}
+
+/// Accepts exactly the pinned certificate, whatever its name or dates, and
+/// still checks the handshake's signatures with it.
+#[derive(Debug)]
+struct PinVerifier {
+    pin: Option<String>,
+    seen: Arc<StdMutex<Option<String>>>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let shown = fingerprint(end_entity.as_ref());
+        if let Ok(mut seen) = self.seen.lock() {
+            *seen = Some(shown.clone());
+        }
+        if self.pin.as_deref() == Some(shown.as_str()) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprints_read_the_way_openssl_prints_them() {
+        assert_eq!(
+            normalize_fingerprint("46:34:f6:9c b5-8d"),
+            "46:34:F6:9C:B5:8D"
+        );
+        assert_eq!(fingerprint(b"").len(), 32 * 3 - 1);
+        assert_eq!(normalize_fingerprint(&fingerprint(b"x")), fingerprint(b"x"));
+    }
+
+    #[test]
+    fn the_server_is_trusted_only_with_its_pinned_certificate() {
+        let pinned = |pin: Option<&str>| PinVerifier {
+            pin: pin.map(normalize_fingerprint),
+            seen: Arc::default(),
+            provider: Arc::new(rustls::crypto::ring::default_provider()),
+        };
+        let cert = rustls::pki_types::CertificateDer::from(b"certificate".to_vec());
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let check = |verifier: &PinVerifier| {
+            rustls::client::danger::ServerCertVerifier::verify_server_cert(
+                verifier,
+                &cert,
+                &[],
+                &name,
+                &[],
+                rustls::pki_types::UnixTime::now(),
+            )
+        };
+        assert!(check(&pinned(Some(&fingerprint(b"certificate")))).is_ok());
+        let other = pinned(Some(&fingerprint(b"another")));
+        assert!(check(&other).is_err());
+        assert_eq!(*other.seen.lock().unwrap(), Some(fingerprint(b"certificate")));
+        assert!(check(&pinned(None)).is_err());
+    }
+
+    #[test]
+    fn pings_and_roster_pushes_are_acknowledged_and_the_rest_refused() {
+        let ping = Iq::Get {
+            from: None,
+            to: None,
+            id: "1".into(),
+            payload: tokio_xmpp::parsers::ping::Ping.into(),
+        };
+        assert!(matches!(answer(ping), Some(Stanza::Iq(Iq::Result { .. }))));
+        let unknown = Iq::Get {
+            from: None,
+            to: None,
+            id: "2".into(),
+            payload: tokio_xmpp::minidom::Element::builder("query", "urn:example").build(),
+        };
+        assert!(matches!(answer(unknown), Some(Stanza::Iq(Iq::Error { .. }))));
+    }
+
+    #[test]
+    fn a_chat_message_is_reported_with_its_sender_and_delay() {
+        let mut message = XmppMessage::chat(None).with_body(Lang::new(), "oi".into());
+        message.from = Some(Jid::new("ana@localhost/Spark").unwrap());
+        message.id = Some(Id("abc".into()));
+        let heard = std::cell::RefCell::new(Vec::new());
+        assert!(received(message.into(), &|incoming| heard.borrow_mut().push(incoming)).is_none());
+        match heard.into_inner().as_slice() {
+            [Incoming::Message { chat, id, body, .. }] => {
+                assert_eq!((chat.as_str(), id.as_str(), body.as_str()), ("ana@localhost", "abc", "oi"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

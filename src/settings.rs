@@ -849,6 +849,35 @@ pub struct AccountSettings {
     /// Attendant name prepended as `*<name>:*\n` to this number's outgoing
     /// messages when enabled.
     pub attendant_name: String,
+    /// Set for an Openfire/Spark account; `None` is a WhatsApp number.
+    pub xmpp: Option<XmppAccount>,
+}
+
+/// Where an Openfire/Spark account signs in. The password lives in the OS
+/// keyring, never here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct XmppAccount {
+    /// The bare JID, such as `ana@localhost`.
+    pub jid: String,
+    /// The server to dial; empty dials the JID's domain.
+    pub host: String,
+    /// 0 is the standard client port, 5222.
+    pub port: u16,
+    /// SHA-256 of the server certificate the person trusted, as hex.
+    pub pinned_sha256: Option<String>,
+}
+
+impl XmppAccount {
+    /// The host and port to dial.
+    pub fn address(&self) -> (String, u16) {
+        let host = if self.host.trim().is_empty() {
+            self.jid.rsplit('@').next().unwrap_or_default().trim().to_owned()
+        } else {
+            self.host.trim().to_owned()
+        };
+        (host, if self.port == 0 { 5222 } else { self.port })
+    }
 }
 
 impl Default for AccountSettings {
@@ -867,6 +896,7 @@ impl Default for AccountSettings {
             call_filter: None,
             attendant_enabled: false,
             attendant_name: String::new(),
+            xmpp: None,
         }
     }
 }
@@ -916,6 +946,7 @@ impl AccountSettings {
             call_filter: None,
             attendant_enabled: false,
             attendant_name: String::new(),
+            xmpp: None,
         }
     }
 
@@ -1601,6 +1632,20 @@ mod giphy_tests {
         let once = settings.format_attendant_message("oi bom dia");
         assert_eq!(once, "*Carlos Silva:*\noi bom dia");
         assert_eq!(settings.format_attendant_message(&once), once);
+    }
+
+    #[test]
+    fn an_xmpp_account_dials_its_server_or_its_domain() {
+        let legacy: AccountSettings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
+        assert_eq!(legacy.xmpp, None, "an older account is a WhatsApp number");
+        let mut account = XmppAccount {
+            jid: "ana@localhost".into(),
+            ..XmppAccount::default()
+        };
+        assert_eq!(account.address(), ("localhost".to_owned(), 5222));
+        account.host = " 172.16.0.226 ".into();
+        account.port = 5223;
+        assert_eq!(account.address(), ("172.16.0.226".to_owned(), 5223));
     }
 
     #[test]

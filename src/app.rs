@@ -2088,8 +2088,47 @@ impl App {
         self.pending_follow = None;
     }
 
-    fn add_account(&mut self) {
+    /// Signs the Openfire/Spark account on screen in with what its form holds.
+    fn xmpp_sign_in(&mut self, trust: bool) {
+        let form = &self.account().xmpp_form;
+        let mut account = crate::settings::XmppAccount {
+            jid: form.jid.trim().to_owned(),
+            host: form.host.trim().to_owned(),
+            port: form.port.trim().parse().unwrap_or(0),
+            pinned_sha256: self
+                .account()
+                .settings
+                .xmpp
+                .as_ref()
+                .and_then(|account| account.pinned_sha256.clone()),
+        };
+        let password = crate::backend::Secret(form.password.clone());
+        if trust && let Some(sha256) = self.account_mut().xmpp_certificate.take() {
+            account.pinned_sha256 = Some(sha256);
+        }
+        let target = self.account_mut();
+        target.settings.xmpp = Some(account.clone());
+        target.mark_settings_dirty();
+        target
+            .backend
+            .send(Command::XmppLogin { account, password });
+    }
+
+    /// `xmpp` adds an Openfire/Spark user rather than a WhatsApp number.
+    fn add_account(&mut self, xmpp: bool) {
         let id = self.roster.allocate();
+        if xmpp {
+            // The kind is read when the account starts, so it is on disk first.
+            let dirs = self.dirs.account(&id);
+            let settings = crate::settings::AccountSettings {
+                xmpp: Some(crate::settings::XmppAccount::default()),
+                ..crate::settings::AccountSettings::default()
+            };
+            if let Err(error) = dirs.ensure().and_then(|()| settings.save(&dirs.settings_file())) {
+                self.toast_error(format!("Could not add an account: {error}"));
+                return;
+            }
+        }
         let account = if self
             .accounts
             .iter()
@@ -5025,6 +5064,7 @@ impl App {
                 self.apply_backend_event(Event::Error(error), live);
             }
             Event::AccountRemoved => {}
+            Event::XmppCertificate { sha256 } => self.xmpp_certificate = Some(sha256),
             Event::ArchiveFailed { archived, failure } => {
                 use crate::backend::ArchiveFailure;
                 let message = match failure {
@@ -5117,6 +5157,11 @@ impl App {
 
     /// Updates one account's link state, discarding its drafts when it is unlinked.
     fn handle_link(&mut self, status: LinkStatus, live: bool) {
+        // Signed in: the typed password is in the OS keyring now.
+        if matches!(status, LinkStatus::Connected) && self.account().settings.xmpp.is_some() {
+            self.xmpp_form.password.clear();
+            self.xmpp_certificate = None;
+        }
         // Only a drop after being connected is news; the startup sequence
         // (Starting, Connecting, Connected) stays silent. An account that is
         // not on screen is never announced.
@@ -10123,7 +10168,9 @@ impl App {
             Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::SwitchAccount(id) => self.switch_account(&id),
             Action::CycleAccount(step) => self.cycle_account(step, Instant::now()),
-            Action::AddAccount => self.add_account(),
+            Action::AddAccount => self.add_account(false),
+            Action::AddXmppAccount => self.add_account(true),
+            Action::XmppSignIn { trust } => self.xmpp_sign_in(trust),
             Action::CancelAddAccount => {
                 // Back to the account the window showed before; leaving an
                 // unlinked new account removes it.
