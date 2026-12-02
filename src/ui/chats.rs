@@ -58,7 +58,9 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
 /// What the list pane holds under its header: the chats, or on the Calls
 /// tab the call history or the new-call list.
 fn body(app: &mut App, ui: &mut egui::Ui) {
-    if app.page == Page::Calls {
+    if app.page == Page::Calls && app.is_xmpp() {
+        super::contacts::list(app, ui);
+    } else if app.page == Page::Calls {
         super::calls::list(app, ui);
     } else {
         list(app, ui);
@@ -226,7 +228,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                         // rail beside the list.
                         header_title(
                             ui,
-                            &crate::i18n::gettext(app.locale, tab_title(&app.page)),
+                            &crate::i18n::gettext(app.locale, tab_title(app)),
                             theme::bold(20.0),
                             palette.text,
                             buttons_width,
@@ -247,8 +249,10 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// The header's title beside our avatar: the tab the list shows.
-fn tab_title(page: &Page) -> &'static str {
-    if *page == Page::Calls {
+fn tab_title(app: &App) -> &'static str {
+    if app.page == Page::Calls && app.is_xmpp() {
+        "Contacts"
+    } else if app.page == Page::Calls {
         "Calls"
     } else {
         "Chats"
@@ -288,7 +292,11 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let width = ui.available_width();
     if app.page == Page::Calls {
-        let hint = crate::i18n::gettext(app.locale, "Search name or number");
+        let hint = if app.is_xmpp() {
+            crate::i18n::gettext(app.locale, "Search contacts")
+        } else {
+            crate::i18n::gettext(app.locale, "Search name or number")
+        };
         let (id, mut text) = if app.new_call {
             ("new-call-search", app.new_call_search.clone())
         } else {
@@ -311,7 +319,9 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
             app.new_call_search = text;
         } else {
             app.calls_search = text;
-            super::calls::filter_chips(app, ui);
+            if !app.is_xmpp() {
+                super::calls::filter_chips(app, ui);
+            }
         }
         return;
     }
@@ -373,7 +383,7 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     let calls = app.page == Page::Calls;
-    if (calls && app.new_call) || (!calls && app.show_starred) {
+    if (calls && (app.new_call || app.is_xmpp())) || (!calls && app.show_starred) {
         return Vec::new();
     }
     header_buttons(ctx, calls)
@@ -561,7 +571,7 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                     // under the traffic lights.
                     header_title(
                         ui,
-                        &crate::i18n::gettext(app.locale, tab_title(&app.page)),
+                        &crate::i18n::gettext(app.locale, tab_title(app)),
                         theme::bold(20.0),
                         palette.text,
                         header_buttons_width(ui, &buttons),

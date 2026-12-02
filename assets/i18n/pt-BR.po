@@ -4219,3 +4219,23 @@ msgstr "Adicionar conta Openfire / Spark"
 #: src/ui/login.rs
 msgid "Use the Windows user"
 msgstr "Usar o usuário do Windows"
+
+#: src/ui/rail.rs src/ui/chats.rs
+msgid "Contacts"
+msgstr "Contatos"
+
+#: src/ui/contacts.rs
+msgid "Other contacts"
+msgstr "Outros contatos"
+
+#: src/ui/contacts.rs
+msgid "No contacts yet. They appear once you are signed in."
+msgstr "Nenhum contato ainda. Eles aparecem depois que você entrar."
+
+#: src/ui/contacts.rs
+msgid "online"
+msgstr "online"
+
+#: src/ui/contacts.rs
+msgid "offline"
+msgstr "offline"

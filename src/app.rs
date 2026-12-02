@@ -5071,6 +5071,7 @@ impl App {
             }
             Event::AccountRemoved => {}
             Event::XmppCertificate { sha256 } => self.xmpp_certificate = Some(sha256),
+            Event::XmppGroups(groups) => self.xmpp_groups = groups.into_iter().collect(),
             Event::ArchiveFailed { archived, failure } => {
                 use crate::backend::ArchiveFailure;
                 let message = match failure {

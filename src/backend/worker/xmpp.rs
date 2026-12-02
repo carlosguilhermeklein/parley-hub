@@ -34,6 +34,8 @@ use tokio_xmpp::{Client, Event as XmppEvent, IqRequest, IqResponse, Stanza};
 use super::*;
 use crate::settings::XmppAccount;
 
+/// The archive meta key of the roster's groups, as `[(jid, [group])]` JSON.
+const GROUPS_META: &str = "xmpp_groups";
 /// How long signing in may take before it counts as unreachable.
 const SIGN_IN_PATIENCE: Duration = Duration::from_secs(20);
 /// How long a message may wait for the connection before it counts as failed.
@@ -78,7 +80,8 @@ pub enum Incoming {
     Online { jid: String },
     /// The session ended before signing in.
     Failed(Failure),
-    Roster(Vec<Contact>),
+    /// The roster: each contact with the groups it is filed in.
+    Roster(Vec<(Contact, Vec<String>)>),
     Message {
         chat: ChatId,
         id: String,
@@ -101,6 +104,15 @@ pub enum Failure {
 impl Worker {
     /// Signs in with the saved password, or asks for the sign-in form.
     pub(super) fn start_xmpp(&mut self) {
+        if let Some(groups) = self
+            .archive
+            .meta(GROUPS_META)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+        {
+            self.emit(Event::XmppGroups(groups));
+        }
         let Some(state) = &self.xmpp else {
             return;
         };
@@ -259,11 +271,18 @@ impl Worker {
                 }
             }
             Incoming::Roster(contacts) => {
-                for contact in contacts {
+                let mut groups = Vec::with_capacity(contacts.len());
+                for (contact, filed) in contacts {
                     let _ = self.archive.upsert_contact(&contact);
+                    groups.push((contact.id.clone(), filed));
                     self.contacts.insert(contact.id.clone(), contact);
                 }
                 self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+                // Kept so the contact list has its groups before the next sign-in.
+                if let Ok(json) = serde_json::to_string(&groups) {
+                    let _ = self.archive.set_meta(GROUPS_META, &json);
+                }
+                self.emit(Event::XmppGroups(groups));
             }
             Incoming::Message {
                 chat,
@@ -435,12 +454,15 @@ async fn session(
                             if let Ok(IqResponse::Result(Some(element))) = roster.await
                                 && let Ok(roster) = Roster::try_from(element)
                             {
-                                let contacts = roster.items.into_iter().map(|item| Contact {
-                                    id: item.jid.to_string(),
-                                    full_name: item.name.filter(|name| !name.trim().is_empty()),
-                                    first_name: None,
-                                    push_name: None,
-                                }).collect();
+                                let contacts = roster.items.into_iter().map(|item| (
+                                    Contact {
+                                        id: item.jid.to_string(),
+                                        full_name: item.name.filter(|name| !name.trim().is_empty()),
+                                        first_name: None,
+                                        push_name: None,
+                                    },
+                                    item.groups.into_iter().map(|group| group.0).collect(),
+                                )).collect();
                                 let _ = commands.send(Command::XmppIncoming {
                                     generation,
                                     incoming: Box::new(Incoming::Roster(contacts)),

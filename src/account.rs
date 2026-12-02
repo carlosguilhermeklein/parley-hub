@@ -167,6 +167,8 @@ pub struct Account {
     pub xmpp_form: XmppForm,
     /// A server certificate the person has yet to trust, as its SHA-256.
     pub xmpp_certificate: Option<String>,
+    /// Each Openfire/Spark contact's roster groups.
+    pub xmpp_groups: HashMap<String, Vec<String>>,
 }
 
 impl Account {
@@ -280,6 +282,7 @@ impl Account {
             new_call_search: String::new(),
             xmpp_form: XmppForm::default(),
             xmpp_certificate: None,
+            xmpp_groups: HashMap::new(),
         }
     }
 
@@ -327,6 +330,11 @@ impl Account {
             self.link,
             LinkStatus::Connected | LinkStatus::Connecting | LinkStatus::Disconnected { .. }
         ) || (!self.chats.is_empty() && !matches!(self.link, LinkStatus::LoggedOut))
+    }
+
+    /// Whether this is an Openfire/Spark account rather than a WhatsApp number.
+    pub fn is_xmpp(&self) -> bool {
+        self.settings.xmpp.is_some()
     }
 
     /// An Openfire/Spark account waiting on its sign-in form, chats or not:

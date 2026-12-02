@@ -1661,6 +1661,8 @@ pub enum Event {
     /// The Openfire/Spark server showed a certificate that is not the
     /// trusted one; signing in again with it pinned trusts it.
     XmppCertificate { sha256: String },
+    /// The Openfire/Spark roster's groups: each contact with its groups.
+    XmppGroups(Vec<(String, Vec<String>)>),
     ArchiveFailed {
         archived: bool,
         failure: ArchiveFailure,

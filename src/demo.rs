@@ -26562,10 +26562,11 @@ mod rail_tests {
                 "{macos}: at the foot"
             );
             assert_eq!(starred.size(), egui::vec2(36.0, 36.0));
+            // Under our avatar, the + that adds an account, then the edge.
             assert!(
                 (me.top() - settings.bottom() - 8.0).abs() < 0.5
-                    && (rail.bottom() - me.bottom() - 8.0).abs() < 0.5,
-                "{macos}: Settings, our avatar and the edge 8 points apart: {settings:?} {me:?}"
+                    && (rail.bottom() - me.bottom() - (8.0 + 32.0 + 8.0)).abs() < 0.5,
+                "{macos}: Settings, our avatar, the + and the edge 8 points apart: {settings:?} {me:?}"
             );
             assert_eq!(settings.size(), egui::vec2(36.0, 36.0));
             assert_eq!(me.size(), egui::vec2(32.0, 32.0));
