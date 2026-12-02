@@ -5878,6 +5878,10 @@ impl App {
             Refusal::Blocked => {
                 crate::i18n::gettext(self.locale, "Unblock this contact to send messages.")
             }
+            Refusal::Offline if self.is_xmpp() || self.is_teams() => crate::i18n::gettext(
+                self.locale,
+                "Not sent: there is no connection to the server.",
+            ),
             Refusal::Offline => crate::i18n::gettext(
                 self.locale,
                 "Not sent: ZapFast is not connected to WhatsApp.",

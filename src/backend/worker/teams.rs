@@ -195,6 +195,19 @@ impl Worker {
                 self.set_status(LinkStatus::Failed(reason));
             }
             Incoming::Chats(chats) => {
+                for chat in &chats {
+                    // A chat is named from the contacts when a message files
+                    // it, so each Teams chat is a contact under its own name.
+                    let contact = Contact {
+                        id: chat.id.clone(),
+                        full_name: Some(chat.name.clone()),
+                        first_name: None,
+                        push_name: None,
+                    };
+                    let _ = self.archive.upsert_contact(&contact);
+                    self.contacts.insert(contact.id.clone(), contact);
+                }
+                self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
                 for chat in chats {
                     let known = self.archive.chat(&chat.id).ok().flatten().is_some();
                     if self.archive.ensure_chat(&chat.id, &chat.name).is_ok() && known {
@@ -218,6 +231,7 @@ impl Worker {
                 let unread_before = self.archive.chat(&chat).ok().flatten().map(|row| row.unread);
                 for received in messages {
                     let from_me = received.sender == me;
+                    let push_name = received.sender_name.clone();
                     self.store_message(
                         Message {
                             id: received.id,
@@ -239,7 +253,7 @@ impl Worker {
                             thumbnail: None,
                         },
                         None,
-                        None,
+                        push_name.as_deref().filter(|_| !from_me),
                     );
                 }
                 self.syncing = was_syncing;
@@ -274,10 +288,7 @@ impl Worker {
                     None,
                     None,
                 ),
-                Err(error) => {
-                    self.emit(Event::Error(format!("Message not sent: {error}")));
-                    self.refuse(chat, None, Unsent::Text(text), Refusal::Offline);
-                }
+                Err(error) => self.emit(Event::Error(format!("Message not sent: {error}"))),
             },
             Incoming::Avatar { id, path } => self.emit(Event::Avatar {
                 id,
@@ -343,6 +354,23 @@ fn is_chat(conversation: &serde_json::Value) -> bool {
             Some("meeting") => true,
             _ => false,
         },
+    }
+}
+
+/// Teams' notes-to-self conversation, which the app files as the chat with ourselves.
+const NOTES: &str = "48:notes";
+
+/// The conversation Teams knows a chat by: the chat with ourselves is its notes.
+fn conversation_of<'a>(chat: &'a str, me: &str) -> &'a str {
+    if chat == me { NOTES } else { chat }
+}
+
+/// The chat a Teams conversation is filed under.
+fn chat_of(conversation: &str, me: &str) -> String {
+    if conversation == NOTES {
+        me.to_owned()
+    } else {
+        conversation.to_owned()
     }
 }
 
@@ -479,7 +507,7 @@ async fn session(
     let recent: Vec<ChatId> = chats.iter().take(20).map(|chat| chat.id.clone()).collect();
     report(Incoming::Chats(chats));
     for chat in recent {
-        history(&listing, &chat, &report).await;
+        history(&listing, &chat, &chat, &report).await;
     }
     let mut realtime = Realtime::start(&session).await.ok();
     loop {
@@ -491,11 +519,12 @@ async fn session(
                 }
             } => match event {
                 Some(RealtimeEvent::Message(event)) => {
-                    let Some(chat) = event.conversation_id.clone() else { continue };
+                    let Some(conversation) = event.conversation_id.clone() else { continue };
+                    let chat = chat_of(&conversation, &my_id);
                     let message = match &event.message_id {
-                        Some(id) => listing.message(&chat, id).await.ok().into_iter().collect(),
+                        Some(id) => listing.message(&conversation, id).await.ok().into_iter().collect(),
                         None => listing
-                            .messages(&chat, None, 5)
+                            .messages(&conversation, None, 5)
                             .await
                             .map(|page| page.messages)
                             .unwrap_or_default(),
@@ -510,7 +539,9 @@ async fn session(
                 None => realtime = Realtime::start(&session).await.ok(),
             },
             request = requests.recv() => match request {
-                Some(Out::History { chat }) => history(&listing, &chat, &report).await,
+                Some(Out::History { chat }) => {
+                    history(&listing, &chat, conversation_of(&chat, &my_id), &report).await
+                }
                 Some(Out::Send { chat, text }) => {
                     let properties = serde_json::json!({
                         "importance": "", "links": "[]", "mentions": "[]", "onbehalfof": null,
@@ -518,7 +549,7 @@ async fn session(
                     });
                     let result = Messages::new(&session)
                         .post_message(
-                            &ConversationRef::chat(&chat),
+                            &ConversationRef::chat(conversation_of(&chat, &my_id)),
                             &text_to_html(&text),
                             me.display_name.as_deref().unwrap_or_default(),
                             &properties,
@@ -549,7 +580,7 @@ async fn session(
                         chrono::Utc::now(),
                     );
                     let _ = teams_chatsvc::Conversations::new(&session)
-                        .set_read_horizon(&chat, &horizon)
+                        .set_read_horizon(conversation_of(&chat, &my_id), &horizon)
                         .await;
                 }
                 Some(Out::End) | None => break,
@@ -630,9 +661,10 @@ async fn list_chats(
 async fn history(
     listing: &teams_chatsvc::ChatListing,
     chat: &str,
+    conversation: &str,
     report: &(dyn Fn(Incoming) + Sync),
 ) {
-    if let Ok(page) = listing.messages(chat, None, 30).await {
+    if let Ok(page) = listing.messages(conversation, None, 30).await {
         let messages: Vec<Received> = page.messages.iter().filter_map(received).collect();
         if !messages.is_empty() {
             report(Incoming::Messages {
@@ -671,6 +703,10 @@ mod tests {
             other_in_one_to_one("19:me_ana@unq.gbl.spaces", "me").as_deref(),
             Some("ana")
         );
+        // The chat with ourselves is Teams' notes, both ways.
+        assert_eq!(conversation_of("8:orgid:me", "8:orgid:me"), "48:notes");
+        assert_eq!(conversation_of("19:x@thread.v2", "8:orgid:me"), "19:x@thread.v2");
+        assert_eq!(chat_of("48:notes", "8:orgid:me"), "8:orgid:me");
     }
 
     #[test]

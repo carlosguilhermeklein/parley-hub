@@ -4263,3 +4263,7 @@ msgstr ""
 #: src/ui/accounts.rs
 msgid "Add Microsoft Teams account"
 msgstr "Adicionar conta Microsoft Teams"
+
+#: src/app.rs
+msgid "Not sent: there is no connection to the server."
+msgstr "Não enviado: sem conexão com o servidor."
