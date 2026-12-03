@@ -8,6 +8,7 @@ pub mod calls;
 mod chat_export;
 pub mod chats;
 mod contacts;
+mod teams;
 pub mod conversation;
 pub mod dialogs;
 pub(crate) mod focus;
@@ -192,8 +193,14 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
             match app.page {
                 Page::Settings => settings::show(app, ui),
                 Page::Chats => conversation::show(app, ui),
-                // The open chat stays beside the call history.
-                Page::Calls if app.current_chat().is_some() => conversation::show(app, ui),
+                // The open chat stays beside the call history, and beside
+                // Spark's contacts and Teams' channels and activity, which
+                // have no page of their own.
+                Page::Calls
+                    if app.current_chat().is_some() || app.is_xmpp() || app.is_teams() =>
+                {
+                    conversation::show(app, ui)
+                }
                 Page::Calls => {
                     banner(app, ui);
                     calls::show(app, ui);

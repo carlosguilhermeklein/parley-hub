@@ -4267,3 +4267,46 @@ msgstr "Adicionar conta Microsoft Teams"
 #: src/app.rs
 msgid "Not sent: there is no connection to the server."
 msgstr "Não enviado: sem conexão com o servidor."
+
+#: src/ui/settings.rs
+msgid "WhatsApp, Microsoft Teams and Openfire/Spark in one native app."
+msgstr "WhatsApp, Microsoft Teams e Openfire/Spark num único app nativo."
+
+#: src/ui/dialogs.rs
+msgid ""
+"WhatsApp, Microsoft Teams and Openfire/Spark in one native app, written in "
+"Rust with egui. WhatsApp connects through whatsapp-rust and Teams through "
+"rusty-teams. Chats are kept encrypted on this computer."
+msgstr ""
+"WhatsApp, Microsoft Teams e Openfire/Spark num único app nativo, escrito em "
+"Rust com egui. O WhatsApp conecta pelo whatsapp-rust e o Teams pelo "
+"rusty-teams. As conversas ficam criptografadas neste computador."
+
+#: src/ui/dialogs.rs
+msgid ""
+"This is an unofficial client. Using it may be against WhatsApp's or "
+"Microsoft's terms of service and could get an account suspended."
+msgstr ""
+"Este é um cliente não oficial. Usá-lo pode ir contra os termos de uso do "
+"WhatsApp ou da Microsoft e levar à suspensão de uma conta."
+
+#: src/ui/widgets.rs
+#, rust-format
+msgid "Based on {app}, built with love by {name}"
+msgstr "Baseado no {app}, feito com amor por {name}"
+
+#: src/ui/rail.rs src/ui/chats.rs
+msgid "Teams and channels"
+msgstr "Equipes e canais"
+
+#: src/ui/rail.rs src/ui/chats.rs
+msgid "Activity"
+msgstr "Atividade"
+
+#: src/ui/teams.rs
+msgid "No teams yet. They appear once you are signed in."
+msgstr "Nenhuma equipe ainda. Elas aparecem depois que você entrar."
+
+#: src/ui/teams.rs
+msgid "No activity yet. Mentions, replies and reactions appear here."
+msgstr "Nenhuma atividade ainda. Menções, respostas e reações aparecem aqui."

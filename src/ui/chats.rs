@@ -58,7 +58,9 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
 /// What the list pane holds under its header: the chats, or on the Calls
 /// tab the call history or the new-call list.
 fn body(app: &mut App, ui: &mut egui::Ui) {
-    if app.page == Page::Calls && app.is_xmpp() {
+    if app.page == Page::Calls && app.is_teams() {
+        super::teams::list(app, ui);
+    } else if app.page == Page::Calls && app.is_xmpp() {
         super::contacts::list(app, ui);
     } else if app.page == Page::Calls {
         super::calls::list(app, ui);
@@ -250,7 +252,12 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
 
 /// The header's title beside our avatar: the tab the list shows.
 fn tab_title(app: &App) -> &'static str {
-    if app.page == Page::Calls && app.is_xmpp() {
+    if app.page == Page::Calls && app.is_teams() {
+        match app.teams_tab {
+            crate::model::TeamsTab::Channels => "Teams and channels",
+            crate::model::TeamsTab::Activity => "Activity",
+        }
+    } else if app.page == Page::Calls && app.is_xmpp() {
         "Contacts"
     } else if app.page == Page::Calls {
         "Calls"
@@ -292,7 +299,9 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let width = ui.available_width();
     if app.page == Page::Calls {
-        let hint = if app.is_xmpp() {
+        let hint = if app.is_teams() {
+            crate::i18n::gettext(app.locale, "Search")
+        } else if app.is_xmpp() {
             crate::i18n::gettext(app.locale, "Search contacts")
         } else {
             crate::i18n::gettext(app.locale, "Search name or number")
@@ -319,7 +328,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
             app.new_call_search = text;
         } else {
             app.calls_search = text;
-            if !app.is_xmpp() {
+            if !app.is_xmpp() && !app.is_teams() {
                 super::calls::filter_chips(app, ui);
             }
         }
@@ -383,7 +392,7 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     let calls = app.page == Page::Calls;
-    if (calls && (app.new_call || app.is_xmpp())) || (!calls && app.show_starred) {
+    if (calls && (app.new_call || app.is_xmpp() || app.is_teams())) || (!calls && app.show_starred) {
         return Vec::new();
     }
     header_buttons(ctx, calls)

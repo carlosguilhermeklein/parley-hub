@@ -1054,6 +1054,8 @@ pub enum Command {
     },
     /// Looks people up in the Teams directory, who then appear as contacts.
     SearchPeople { query: String },
+    /// Reads a Teams account's teams, channels and activity again.
+    TeamsPanels,
     /// What a Teams session reported; `generation` names the session.
     TeamsIncoming {
         generation: u64,
@@ -1670,6 +1672,10 @@ pub enum Event {
     XmppCertificate { sha256: String },
     /// The Openfire/Spark roster's groups: each contact with its groups.
     XmppGroups(Vec<(String, Vec<String>)>),
+    /// A Teams account's teams, each with its channels' ids and names.
+    TeamsChannels(Vec<(String, Vec<(String, String)>)>),
+    /// A Teams account's activity feed, newest first.
+    TeamsActivity(Vec<crate::model::TeamsActivity>),
     ArchiveFailed {
         archived: bool,
         failure: ArchiveFailure,

@@ -64,6 +64,10 @@ pub fn lights_overhang(ctx: &egui::Context) -> f32 {
 pub enum Destination {
     Chats,
     Calls,
+    /// A Teams account's teams and channels, in the Calls tab's place.
+    Channels,
+    /// A Teams account's activity feed.
+    Activity,
     Starred,
     Archived,
     Locked,
@@ -77,6 +81,12 @@ impl Destination {
         match self {
             Self::Chats => chats && !app.show_archived && !app.locked_folder_open(),
             Self::Calls => app.page == Page::Calls,
+            Self::Channels => {
+                app.page == Page::Calls && app.teams_tab == crate::model::TeamsTab::Channels
+            }
+            Self::Activity => {
+                app.page == Page::Calls && app.teams_tab == crate::model::TeamsTab::Activity
+            }
             Self::Starred => app.page == Page::Chats && app.show_starred,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
@@ -117,6 +127,16 @@ impl Destination {
                 }
             }
             Self::Calls => {
+                if app.page != Page::Calls {
+                    actions.push(Action::Open(Page::Calls));
+                }
+            }
+            Self::Channels | Self::Activity => {
+                actions.push(Action::SetTeamsTab(if self == Self::Channels {
+                    crate::model::TeamsTab::Channels
+                } else {
+                    crate::model::TeamsTab::Activity
+                }));
                 if app.page != Page::Calls {
                     actions.push(Action::Open(Page::Calls));
                 }
@@ -212,7 +232,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 // the content keeps its minimum height and scrolls instead
                 // of leaving the bottom buttons beyond the window.
                 ui.set_height(height);
-                for destination in [Destination::Chats, Destination::Calls] {
+                let top: &[Destination] = if app.is_teams() {
+                    &[Destination::Chats, Destination::Channels, Destination::Activity]
+                } else {
+                    &[Destination::Chats, Destination::Calls]
+                };
+                for &destination in top {
                     destination_button(app, ui, &palette, destination, CELL);
                 }
                 if hidden {
@@ -315,6 +340,19 @@ fn destination_button(
                 super::keys::label("Ctrl+Shift+2")
             ),
         ),
+        Destination::Channels => (
+            Icon::Users,
+            Stop::Calls,
+            gettext(app.locale, "Teams and channels").into_owned(),
+        ),
+        Destination::Activity => {
+            badge = app.teams_activity.iter().filter(|item| !item.read).count() as u32;
+            (
+                Icon::Bell,
+                Stop::Calls,
+                gettext(app.locale, "Activity").into_owned(),
+            )
+        }
         Destination::Calls => (
             Icon::Phone,
             Stop::Calls,

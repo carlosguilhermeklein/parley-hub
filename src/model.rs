@@ -110,11 +110,37 @@ impl ChatKind {
         match id.rsplit('@').next() {
             // Teams' group chats and meetings live in threads; its one-to-one
             // chats end in `@unq.gbl.spaces` and stay direct.
-            Some("g.us") | Some("thread.v2") | Some("thread.skype") => Self::Group,
+            Some("g.us") | Some("thread.v2") | Some("thread.skype") | Some("thread.tacv2") => {
+                Self::Group
+            }
             Some("newsletter") | Some("broadcast") => Self::Broadcast,
             _ => Self::Direct,
         }
     }
+}
+
+/// What a Teams account's second rail tab shows in the list pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TeamsTab {
+    /// The teams and their channels.
+    #[default]
+    Channels,
+    /// Mentions, replies and reactions, newest first.
+    Activity,
+}
+
+/// One entry of a Teams account's activity feed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TeamsActivity {
+    /// The chat or channel it happened in.
+    pub chat: ChatId,
+    /// Where it happened, such as the chat or channel's name.
+    pub place: String,
+    /// Who did it.
+    pub who: String,
+    pub preview: String,
+    pub timestamp: i64,
+    pub read: bool,
 }
 
 /// A local chat label: a name, a colour, and nothing that leaves this computer.
@@ -443,6 +469,10 @@ impl Chat {
     /// known id of ours, means the membership is not known yet, so the group
     /// still offers it. A channel stays leaveable until leaving marks it.
     pub fn can_leave(&self, ours: &[&str]) -> bool {
+        // A Teams thread, a group here too, is left in Teams, not from here.
+        if self.id.ends_with("@thread.v2") || self.id.ends_with("@thread.skype") {
+            return false;
+        }
         // A chat we already left has nothing to leave, even when the phone
         // never told us who was in it. `read_only` cannot say this on its own:
         // an announcement group we are still in carries it too.
@@ -553,6 +583,12 @@ pub fn is_number_only(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '(' | ')' | '-' | '\u{2219}'))
+}
+
+/// A chat with one person that contact lists offer: a WhatsApp number or a
+/// Teams one-to-one chat.
+pub fn person_chat(id: &str) -> bool {
+    phone_of(id).is_some() || id.ends_with("@unq.gbl.spaces")
 }
 
 /// Extracts digits from a `<phone>@s.whatsapp.net` id.
@@ -3458,6 +3494,8 @@ pub enum Action {
     AddTeamsAccount,
     /// Looks a name up in the Teams directory, for a Teams account.
     SearchPeople(String),
+    /// Shows a Teams account's channels or its activity in the list pane.
+    SetTeamsTab(TeamsTab),
     /// Signs the Openfire/Spark account on screen in with its form; `trust`
     /// pins the certificate the server just showed.
     XmppSignIn { trust: bool },

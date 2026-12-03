@@ -1182,11 +1182,15 @@ pub fn switch(ui: &mut Ui, palette: &Palette, on: &mut bool) -> egui::Response {
 /// The author's website, linked from the credit line.
 pub const AUTHOR_URL: &str = "https://paolino.me";
 
-/// "Built with love by Carmine Paolino", with the name linking to
-/// [`AUTHOR_URL`]. Returns whether the name was clicked.
+/// "Based on ZapFast, built with love by Carmine Paolino", with the name
+/// linking to [`AUTHOR_URL`]: Parley Hub keeps ZapFast's author credited, as
+/// its MIT license asks. Returns whether the name was clicked.
 pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bool {
-    // Translators: {name} is replaced by the author's name, shown as a link.
-    let sentence = crate::i18n::gettext(locale, "Built with love by {name}");
+    // Translators: {app} is the original app's name (ZapFast) and {name} its
+    // author's, shown as a link.
+    // ZapFast goes in after the lookup, which swaps the app's own name.
+    let sentence = crate::i18n::gettext(locale, "Based on {app}, built with love by {name}")
+        .replace("{app}", "ZapFast");
     let (before, after) = sentence.split_once("{name}").unwrap_or((&sentence, ""));
     let mut clicked = false;
     ui.horizontal_wrapped(|ui| {

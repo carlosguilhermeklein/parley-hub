@@ -171,6 +171,10 @@ pub struct Account {
     pub xmpp_certificate: Option<String>,
     /// Each Openfire/Spark contact's roster groups.
     pub xmpp_groups: HashMap<String, Vec<String>>,
+    /// A Teams account's teams, each with its channels' ids and names.
+    pub teams_channels: Vec<(String, Vec<(String, String)>)>,
+    /// A Teams account's activity feed, newest first.
+    pub teams_activity: Vec<crate::model::TeamsActivity>,
 }
 
 impl Account {
@@ -285,6 +289,8 @@ impl Account {
             xmpp_form: XmppForm::default(),
             xmpp_certificate: None,
             xmpp_groups: HashMap::new(),
+            teams_channels: Vec::new(),
+            teams_activity: Vec::new(),
         }
     }
 

@@ -38,10 +38,16 @@ enum Out {
         file: TeamsFile,
         path: PathBuf,
     },
-    /// Someone's profile photo, saved at `path`.
-    Photo { id: String, path: PathBuf },
+    /// `person`'s profile photo, saved at `path` for the avatar `id`.
+    Photo {
+        id: String,
+        person: String,
+        path: PathBuf,
+    },
     /// People in the directory named like `query`.
     SearchPeople { query: String },
+    /// The teams, channels and activity feed, read again.
+    Panels,
     /// Tells Teams the chat is read up to `through_ms`.
     Read { chat: ChatId, through_ms: i64 },
     End,
@@ -67,8 +73,11 @@ pub enum Incoming {
         result: Result<String, String>,
     },
     Avatar { id: String, path: Option<PathBuf> },
-    /// People found in the directory: each one's one-to-one chat and name.
-    People(Vec<(ChatId, String)>),
+    /// The teams, each with its channels' ids and names.
+    Channels(Vec<(String, Vec<(String, String)>)>),
+    Activity(Vec<crate::model::TeamsActivity>),
+    /// People found in the directory: each one's one-to-one chat, name and e-mail.
+    People(Vec<(ChatId, String, Option<String>)>),
     /// A file sent from `path`: its message id on Teams and its caption, or
     /// why it was not sent.
     SentFile {
@@ -93,6 +102,8 @@ pub struct ChatEntry {
     id: ChatId,
     name: String,
     unread: bool,
+    /// When its newest message arrived, in Unix seconds; 0 when Teams does not say.
+    last_activity: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -275,9 +286,20 @@ impl Worker {
             Command::SearchPeople { query } => {
                 self.ask_teams(Out::SearchPeople { query });
             }
+            Command::TeamsPanels => {
+                self.ask_teams(Out::Panels);
+            }
             Command::FetchAvatar { id, full } => {
                 let path = self.avatar_file(&id, full);
-                if !self.ask_teams(Out::Photo { id: id.clone(), path }) {
+                // A one-to-one chat shows the other person's photo.
+                let me = self.me();
+                let person = other_in_one_to_one(&id, me.strip_prefix("8:orgid:").unwrap_or(&me))
+                    .map_or_else(|| id.clone(), |guid| format!("8:orgid:{guid}"));
+                if !self.ask_teams(Out::Photo {
+                    id: id.clone(),
+                    person,
+                    path,
+                }) {
                     self.emit(Event::Avatar {
                         id,
                         full,
@@ -322,7 +344,11 @@ impl Worker {
                         id: chat.id.clone(),
                         full_name: Some(chat.name.clone()),
                         first_name: None,
-                        push_name: None,
+                        // An e-mail a search learnt stays, for the next search.
+                        push_name: self
+                            .contacts
+                            .get(&chat.id)
+                            .and_then(|known| known.push_name.clone()),
                     };
                     let _ = self.archive.upsert_contact(&contact);
                     self.contacts.insert(contact.id.clone(), contact);
@@ -333,6 +359,9 @@ impl Worker {
                     if self.archive.ensure_chat(&chat.id, &chat.name).is_ok() && known {
                         let _ = self.archive.rename_chat(&chat.id, &chat.name);
                     }
+                    // Dated by Teams' last message, so a chat whose history is
+                    // not fetched yet still sorts and shows in the list.
+                    let _ = self.archive.touch_activity(&chat.id, chat.last_activity);
                     if !chat.unread {
                         let _ = self.archive.mark_read(&chat.id);
                     }
@@ -429,13 +458,16 @@ impl Worker {
                 full: false,
                 path,
             }),
+            Incoming::Channels(teams) => self.emit(Event::TeamsChannels(teams)),
+            Incoming::Activity(items) => self.emit(Event::TeamsActivity(items)),
             Incoming::People(people) => {
-                for (id, name) in people {
+                for (id, name, mail) in people {
+                    // The e-mail rides along so a search by address finds them.
                     let contact = Contact {
                         id,
                         full_name: Some(name),
                         first_name: None,
-                        push_name: None,
+                        push_name: mail,
                     };
                     let _ = self.archive.upsert_contact(&contact);
                     self.contacts.insert(contact.id.clone(), contact);
@@ -559,6 +591,16 @@ fn chat_of(conversation: &str, me: &str) -> String {
         me.to_owned()
     } else {
         conversation.to_owned()
+    }
+}
+
+/// Where a post goes: a channel's id takes a new post at its root, any
+/// other conversation a chat message.
+fn conversation_ref(conversation: &str) -> teams_chatsvc::ConversationRef {
+    if conversation.ends_with("@thread.tacv2") {
+        teams_chatsvc::ConversationRef::channel_root(conversation)
+    } else {
+        teams_chatsvc::ConversationRef::chat(conversation)
     }
 }
 
@@ -733,7 +775,7 @@ async fn session(
     commands: mpsc::UnboundedSender<Command>,
     mut requests: mpsc::UnboundedReceiver<Out>,
 ) {
-    use teams_chatsvc::{ChatListing, ConversationRef, Messages, Realtime, RealtimeEvent};
+    use teams_chatsvc::{ChatListing, Messages, Realtime, RealtimeEvent};
     let report = |incoming: Incoming| {
         let _ = commands.send(Command::TeamsIncoming {
             generation,
@@ -790,6 +832,7 @@ async fn session(
         }
     });
     let listing = ChatListing::new(&session);
+    panels(&session, &graph, &report).await;
     let chats = list_chats(&session, &listing, &my_guid).await;
     let recent: Vec<ChatId> = chats.iter().take(20).map(|chat| chat.id.clone()).collect();
     report(Incoming::Chats(chats));
@@ -833,7 +876,7 @@ async fn session(
                     let properties = properties(&serde_json::json!([]));
                     let result = Messages::new(&session)
                         .post_message(
-                            &ConversationRef::chat(conversation_of(&chat, &my_id)),
+                            &conversation_ref(conversation_of(&chat, &my_id)),
                             &text_to_html(&text),
                             me.display_name.as_deref().unwrap_or_default(),
                             &properties,
@@ -842,8 +885,8 @@ async fn session(
                         .map_err(|error| error.to_string());
                     report(Incoming::Sent { chat, text, result });
                 }
-                Some(Out::Photo { id, path }) => {
-                    let guid = id.strip_prefix("8:orgid:").unwrap_or(&id).to_owned();
+                Some(Out::Photo { id, person, path }) => {
+                    let guid = person.strip_prefix("8:orgid:").unwrap_or(&person).to_owned();
                     let photo = graph
                         .user_photos(&[guid])
                         .await
@@ -881,6 +924,7 @@ async fn session(
                     let result = download(&session, &graph, &file, path).await;
                     let _ = commands.send(Command::Downloaded { card, chat, id, result });
                 }
+                Some(Out::Panels) => panels(&session, &graph, &report).await,
                 Some(Out::SearchPeople { query }) => {
                     // Off the session's loop: typing must not hold messages up.
                     let graph = teams_graph::Graph::new(session.clone());
@@ -889,17 +933,18 @@ async fn session(
                     let my_guid = my_guid.clone();
                     let commands = commands.clone();
                     tokio::spawn(async move {
-                        let mut people: Vec<(String, String)> = graph
+                        let mut people: Vec<(String, String, Option<String>)> = graph
                             .search_people(&query)
                             .await
                             .unwrap_or_default()
                             .into_iter()
                             .map(|user| {
+                                let mail = user.mail.clone().or(user.user_principal_name.clone());
                                 let name = user
                                     .display_name
                                     .or(user.mail)
                                     .unwrap_or_else(|| user.id.clone());
-                                (user.id, name)
+                                (user.id, name, mail)
                             })
                             .collect();
                         // Teams finds someone of another organization only by
@@ -907,24 +952,25 @@ async fn session(
                         if query.contains('@') {
                             for profile in lookup.search_external(&query).await.unwrap_or_default() {
                                 let guid = profile.user_id.rsplit(':').next().unwrap_or_default().to_owned();
-                                if guid.is_empty() || people.iter().any(|(id, _)| *id == guid) {
+                                if guid.is_empty() || people.iter().any(|(id, _, _)| *id == guid) {
                                     continue;
                                 }
+                                let mail = profile.email.clone().or_else(|| Some(query.clone()));
                                 let name = profile
                                     .display_name
                                     .or(profile.email)
                                     .unwrap_or_else(|| query.clone());
-                                people.push((guid, name));
+                                people.push((guid, name, mail));
                             }
                         }
-                        people.retain(|(guid, _)| *guid != my_guid);
+                        people.retain(|(guid, _, _)| *guid != my_guid);
                         if people.is_empty() {
                             return;
                         }
                         // Each person's one-to-one chat: the one Teams already
                         // has, in whichever order it wrote the pair, or a new one.
                         let mut found = Vec::with_capacity(people.len());
-                        for (guid, name) in people.into_iter().take(8) {
+                        for (guid, name, mail) in people.into_iter().take(8) {
                             let sorted = one_to_one_id(&my_guid, &guid);
                             let reversed = reversed_one_to_one(&sorted);
                             let chat = if chats.conversation(&sorted).await.is_err()
@@ -934,7 +980,7 @@ async fn session(
                             } else {
                                 sorted
                             };
-                            found.push((chat, name));
+                            found.push((chat, name, mail));
                         }
                         let people = found;
                         let _ = commands.send(Command::TeamsIncoming {
@@ -977,7 +1023,7 @@ async fn send_file(
     file_name: &str,
     caption: Option<&str>,
 ) -> Result<String, String> {
-    use teams_chatsvc::{ConversationRef, Messages};
+    use teams_chatsvc::Messages;
     // shortcut: the file is read whole, as rusty-teams' upload takes it; stream it if large files matter.
     let bytes = tokio::fs::read(path)
         .await
@@ -1027,7 +1073,7 @@ async fn send_file(
     };
     Messages::new(session)
         .post_message(
-            &ConversationRef::chat(conversation),
+            &conversation_ref(conversation),
             &html,
             display_name,
             &properties(&files),
@@ -1113,6 +1159,47 @@ async fn download(
     Ok(path)
 }
 
+/// Reads the teams with their channels and the activity feed, for the rail's
+/// Teams tabs.
+#[cfg(windows)]
+async fn panels(
+    session: &teams_session::Session,
+    graph: &teams_graph::Graph,
+    report: &(dyn Fn(Incoming) + Sync),
+) {
+    if let Ok(teams) = graph.joined_teams().await {
+        let mut listed = Vec::with_capacity(teams.len());
+        for team in teams {
+            let channels = graph
+                .channels(&team.id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|channel| (channel.id, channel.display_name))
+                .collect();
+            listed.push((team.display_name, channels));
+        }
+        listed.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        report(Incoming::Channels(listed));
+    }
+    if let Ok(snapshot) = teams_chatsvc::ActivityFeed::new(session).snapshot().await {
+        let mut items: Vec<crate::model::TeamsActivity> = snapshot
+            .items
+            .iter()
+            .map(|item| crate::model::TeamsActivity {
+                chat: item.source_thread_id.clone(),
+                place: item.thread_topic.clone().unwrap_or_default(),
+                who: item.source_user_name.clone(),
+                preview: html_to_text(&item.preview),
+                timestamp: item.timestamp_ms / 1000,
+                read: snapshot.is_read(item),
+            })
+            .collect();
+        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        report(Incoming::Activity(items));
+    }
+}
+
 /// The newest chats, named by their topic or by the people in them.
 #[cfg(windows)]
 async fn list_chats(
@@ -1121,16 +1208,17 @@ async fn list_chats(
     my_guid: &str,
 ) -> Vec<ChatEntry> {
     let mut conversations = Vec::new();
-    let mut url = listing.first_page_url(50);
-    // Four pages: the chats anyone still reads, without waiting on years of them.
-    for _ in 0..4 {
+    let mut url = listing.first_page_url(100);
+    // The newest 200 chats: channels and service streams share the list and do
+    // not count. Older chats are found by searching for the person.
+    for _ in 0..10 {
         let Ok(page) = listing.page(&url).await else {
             break;
         };
         conversations.extend(page.conversations.into_iter().filter(is_chat));
         match page.next_url {
-            Some(next) => url = next,
-            None => break,
+            Some(next) if conversations.len() < 200 => url = next,
+            _ => break,
         }
     }
     let others: Vec<String> = conversations
@@ -1180,9 +1268,14 @@ async fn list_chats(
                     .unwrap_or_else(|| "Teams chat".to_owned()),
             },
         };
-        let unread = teams_chatsvc::ReadHorizon::from_conversation(&conversation)
-            .is_unread(&format!("8:orgid:{my_guid}"));
-        chats.push(ChatEntry { id, name, unread });
+        let horizon = teams_chatsvc::ReadHorizon::from_conversation(&conversation);
+        let unread = horizon.is_unread(&format!("8:orgid:{my_guid}"));
+        chats.push(ChatEntry {
+            id,
+            name,
+            unread,
+            last_activity: horizon.last_message_ms / 1000,
+        });
     }
     chats
 }
@@ -1237,6 +1330,16 @@ mod tests {
         // A chat not yet written in is named after its two members in order.
         assert_eq!(one_to_one_id("b", "a"), "19:a_b@unq.gbl.spaces");
         assert_eq!(reversed_one_to_one("19:a_b@unq.gbl.spaces"), "19:b_a@unq.gbl.spaces");
+        // A channel is a group, and a post there starts at its root.
+        assert_eq!(ChatKind::from_id("19:c@thread.tacv2"), ChatKind::Group);
+        assert!(matches!(
+            conversation_ref("19:c@thread.tacv2"),
+            teams_chatsvc::ConversationRef::ChannelRoot { .. }
+        ));
+        assert!(matches!(
+            conversation_ref("19:a_b@unq.gbl.spaces"),
+            teams_chatsvc::ConversationRef::Chat { .. }
+        ));
         // Group chats and meetings are groups; one-to-one chats are not.
         use crate::model::ChatKind;
         assert_eq!(ChatKind::from_id("19:x@thread.v2"), ChatKind::Group);
