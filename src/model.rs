@@ -113,6 +113,8 @@ impl ChatKind {
             Some("g.us") | Some("thread.v2") | Some("thread.skype") | Some("thread.tacv2") => {
                 Self::Group
             }
+            // An Openfire/Spark room lives on the server's conference service.
+            Some(domain) if domain.starts_with("conference.") => Self::Group,
             Some("newsletter") | Some("broadcast") => Self::Broadcast,
             _ => Self::Direct,
         }

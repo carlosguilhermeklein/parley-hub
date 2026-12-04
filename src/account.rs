@@ -350,6 +350,12 @@ impl Account {
         self.settings.xmpp.is_some()
     }
 
+    /// Whether this is a WhatsApp number, whose WhatsApp-only features (polls,
+    /// stickers, view once, locations, its calls) the window offers.
+    pub fn is_whatsapp(&self) -> bool {
+        !self.is_xmpp() && !self.is_teams()
+    }
+
     /// Whether this is a Microsoft Teams account rather than a WhatsApp number.
     pub fn is_teams(&self) -> bool {
         self.settings.teams

@@ -474,7 +474,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // More and Search, and Back in a narrow window, and the call
                 // buttons in a person's or a group's chat, each on its own
                 // glass with room around it on a vibrant window.
-                let call_buttons = if callable(chat, app.me.as_deref())
+                let call_buttons = if (app.is_whatsapp() && callable(chat, app.me.as_deref()))
                     && (call_here || !app.blocklist.contains(&chat.id))
                 {
                     if call_here { 1.0 } else { 2.0 }
@@ -732,7 +732,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         Action::OpenChatSearch
                                     });
                                 }
-                                if callable(chat, app.me.as_deref()) {
+                                if app.is_whatsapp() && callable(chat, app.me.as_deref()) {
                                     if widgets::menu_item(
                                         ui,
                                         &palette,
@@ -1745,6 +1745,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .max(COMPOSER_CONTROL);
             let button_width = if review_send.is_some() { 0.0 } else { line };
             let view_once = app.editing.is_none()
+                && app.is_whatsapp()
                 && (app.pending_supports_view_once() || app.pending_view_once);
             let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
             let show_attendant = app.editing.is_none();
@@ -2368,15 +2369,18 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                 if widgets::menu_item(ui, &app.palette, Some(Icon::FileText), &document) {
                     app.actions.push(Action::Attach { documents: true });
                 }
-                let send_location = crate::i18n::gettext(app.locale, "Send location");
-                if widgets::menu_item(ui, &app.palette, Some(Icon::MapPin), &send_location) {
-                    app.actions
-                        .push(Action::ShowDialog(Dialog::SendLocation(chat.id.clone())));
-                }
-                let create_poll = crate::i18n::gettext(app.locale, "Create poll");
-                if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
-                    app.actions
-                        .push(Action::ShowDialog(Dialog::CreatePoll(chat.id.clone())));
+                // Locations and polls are WhatsApp's own.
+                if app.is_whatsapp() {
+                    let send_location = crate::i18n::gettext(app.locale, "Send location");
+                    if widgets::menu_item(ui, &app.palette, Some(Icon::MapPin), &send_location) {
+                        app.actions
+                            .push(Action::ShowDialog(Dialog::SendLocation(chat.id.clone())));
+                    }
+                    let create_poll = crate::i18n::gettext(app.locale, "Create poll");
+                    if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
+                        app.actions
+                            .push(Action::ShowDialog(Dialog::CreatePoll(chat.id.clone())));
+                    }
                 }
             });
     }

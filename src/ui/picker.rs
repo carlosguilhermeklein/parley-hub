@@ -142,11 +142,12 @@ fn tabs(app: &mut App, ui: &mut egui::Ui, palette: &Palette, current: PickerTab)
     let gif = gettext(locale, "GIF");
     let stickers = gettext(locale, "Stickers");
     ui.horizontal(|ui| {
-        let entries = [
-            (PickerTab::Emoji, Icon::Smile, emoji.as_ref()),
-            (PickerTab::Gifs, Icon::Gif, gif.as_ref()),
-            (PickerTab::Stickers, Icon::Sticker, stickers.as_ref()),
-        ];
+        // GIFs and stickers go out as WhatsApp messages only.
+        let mut entries = vec![(PickerTab::Emoji, Icon::Smile, emoji.as_ref())];
+        if app.is_whatsapp() {
+            entries.push((PickerTab::Gifs, Icon::Gif, gif.as_ref()));
+            entries.push((PickerTab::Stickers, Icon::Sticker, stickers.as_ref()));
+        }
         let spacing = ui.spacing().item_spacing.x;
         let total = entries
             .iter()
