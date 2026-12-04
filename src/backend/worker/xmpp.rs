@@ -22,7 +22,11 @@ use tokio_xmpp::minidom::Element;
 use tokio_xmpp::parsers::delay::Delay;
 use tokio_xmpp::parsers::disco::{DiscoInfoQuery, DiscoInfoResult, DiscoItemsQuery, DiscoItemsResult};
 use tokio_xmpp::parsers::http_upload::{SlotRequest, SlotResult};
+use tokio_xmpp::parsers::chatstates::ChatState;
+use tokio_xmpp::parsers::muc::Muc;
+use tokio_xmpp::parsers::muc::muc::History;
 use tokio_xmpp::parsers::oob::Oob;
+use tokio_xmpp::parsers::receipts::{Received as Receipt, Request as ReceiptRequest};
 use tokio_xmpp::parsers::iq::Iq;
 use tokio_xmpp::parsers::message::{Id, Lang, Message as XmppMessage, MessageType};
 use tokio_xmpp::parsers::presence::{Presence, Type as PresenceType};
@@ -76,6 +80,10 @@ enum Out {
         chat: ChatId,
         id: String,
     },
+    /// A stanza that settles no message, such as a typing state.
+    Raw(Stanza),
+    /// Enters a room, once per connection.
+    Join { room: String },
     /// An IQ request; its answer's payload, or why there is none, goes to `reply`.
     Iq {
         to: Jid,
@@ -101,8 +109,21 @@ pub enum Incoming {
         timestamp: i64,
         /// A file's address, sent the XEP-0066 way.
         file: Option<String>,
+        /// In a room: the member's full address and nickname, and whether it is us.
+        member: Option<(String, String, bool)>,
     },
     Presence { id: String, online: bool },
+    /// The other side got our message (XEP-0184).
+    Delivered { chat: ChatId, id: String },
+    /// The other side started or stopped typing (XEP-0085).
+    Typing { chat: ChatId, active: bool },
+    /// The rooms this account can enter, with their names, and those it enters at once.
+    Rooms {
+        rooms: Vec<(String, String)>,
+        autojoin: Vec<String>,
+    },
+    /// A message could not go out for want of a connection.
+    Offline(String),
     /// The server's HTTP File Upload service, if it has one.
     UploadService(Option<String>),
 }
@@ -209,6 +230,38 @@ impl Worker {
                 }
             }
             Command::SendText { chat, text, .. } => self.xmpp_send_text(chat, text),
+            Command::LoadChat { chat, before } => {
+                if is_room(&chat) {
+                    self.ask_xmpp(Out::Join { room: chat.clone() });
+                }
+                return Some(Command::LoadChat { chat, before });
+            }
+            Command::XmppBroadcast { to, text, alert } => {
+                for chat in to.into_iter().filter(|chat| !is_room(chat)) {
+                    if alert {
+                        // An alert pops up on the other side and is not kept in the chat.
+                        let Ok(jid) = BareJid::new(&chat) else { continue };
+                        let stanza = XmppMessage::new_with_type(MessageType::Headline, Some(Jid::from(jid)))
+                            .with_body(Lang::new(), text.clone());
+                        self.ask_xmpp(Out::Raw(stanza.into()));
+                    } else {
+                        self.xmpp_send_text(chat, text.clone());
+                    }
+                }
+            }
+            Command::Composing { chat, composing } => {
+                if !is_room(&chat)
+                    && let Ok(to) = BareJid::new(&chat)
+                {
+                    let state = if composing {
+                        ChatState::Composing
+                    } else {
+                        ChatState::Paused
+                    };
+                    let stanza = XmppMessage::chat(Some(Jid::from(to))).with_payload(state);
+                    self.ask_xmpp(Out::Raw(stanza.into()));
+                }
+            }
             Command::SendFiles {
                 chat,
                 paths,
@@ -297,6 +350,7 @@ impl Worker {
                     let _ = self.archive.set_meta(key, &jid);
                 }
                 self.find_upload_service(&jid);
+                self.find_rooms(&jid);
                 self.me_pn = Some(jid.clone());
                 self.me_name = Some(jid);
                 self.emit(self.me_event());
@@ -353,6 +407,7 @@ impl Worker {
                 body,
                 timestamp,
                 file,
+                member,
             } => {
                 let content = match file {
                     Some(url) => {
@@ -364,16 +419,22 @@ impl Worker {
                     }
                     None => Content::text(body),
                 };
+                // In a room the sender is a member, named by their nickname.
+                let (sender, sender_name, from_me) = match member {
+                    Some((_, _, true)) => (self.me(), None, true),
+                    Some((address, nick, false)) => (address, Some(nick), false),
+                    None => (chat.clone(), None, false),
+                };
                 let message = Message {
                     id,
                     chat: chat.clone(),
-                    sender: chat,
-                    sender_name: None,
-                    from_me: false,
+                    sender,
+                    sender_name,
+                    from_me,
                     timestamp,
                     history_order: None,
                     content,
-                    status: Delivery::None,
+                    status: if from_me { Delivery::Sent } else { Delivery::None },
                     delivered_at: None,
                     read_at: None,
                     quoted: None,
@@ -395,6 +456,39 @@ impl Worker {
                 online,
                 last_seen: None,
             }),
+            Incoming::Delivered { chat, id } => {
+                let _ = self
+                    .archive
+                    .set_status(&chat, &id, Delivery::Delivered, crate::util::now());
+                self.emit_message(&chat, &id);
+                self.emit_chat(&chat);
+            }
+            Incoming::Typing { chat, active } => self.emit(Event::Typing {
+                chat: chat.clone(),
+                sender: chat,
+                activity: active.then_some(crate::model::ChatActivity::Typing),
+            }),
+            Incoming::Rooms { rooms, autojoin } => {
+                for (room, name) in rooms {
+                    let contact = Contact {
+                        id: room,
+                        full_name: Some(name),
+                        first_name: None,
+                        push_name: None,
+                    };
+                    let _ = self.archive.upsert_contact(&contact);
+                    self.contacts.insert(contact.id.clone(), contact);
+                }
+                self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+                for room in autojoin {
+                    self.ask_xmpp(Out::Join { room });
+                }
+            }
+            Incoming::Offline(reason) => {
+                if matches!(self.status, LinkStatus::Connected) {
+                    self.set_status(LinkStatus::Disconnected { reason });
+                }
+            }
         }
     }
 
@@ -405,7 +499,19 @@ impl Worker {
             return;
         };
         let id = new_id();
-        let mut stanza = XmppMessage::chat(Some(Jid::from(to))).with_body(Lang::new(), text.clone());
+        let room = is_room(&chat);
+        if room {
+            self.ask_xmpp(Out::Join { room: chat.clone() });
+        }
+        let mut stanza = if room {
+            XmppMessage::new_with_type(MessageType::Groupchat, Some(Jid::from(to)))
+                .with_body(Lang::new(), text.clone())
+        } else {
+            // Asks for a delivery receipt, which marks the message delivered.
+            XmppMessage::chat(Some(Jid::from(to)))
+                .with_body(Lang::new(), text.clone())
+                .with_payload(ReceiptRequest)
+        };
         stanza.id = Some(Id(id.clone()));
         let row = Message {
             id: id.clone(),
@@ -559,6 +665,74 @@ impl Worker {
                 chat,
                 id,
                 result,
+            });
+        });
+    }
+}
+
+/// Whether a chat is a room on the server's conference service.
+fn is_room(chat: &str) -> bool {
+    chat.rsplit('@')
+        .next()
+        .is_some_and(|domain| domain.starts_with("conference."))
+}
+
+impl Worker {
+    fn ask_xmpp(&self, request: Out) -> bool {
+        self.xmpp
+            .as_ref()
+            .and_then(|state| state.out.as_ref())
+            .is_some_and(|out| out.send(request).is_ok())
+    }
+
+    /// Lists the rooms: the bookmarked ones, entered at once when marked so,
+    /// and the public ones on the conference service.
+    fn find_rooms(&self, jid: &str) {
+        let Some(state) = &self.xmpp else {
+            return;
+        };
+        let (Some(out), Ok(me)) = (state.out.clone(), BareJid::new(jid)) else {
+            return;
+        };
+        let commands = self.commands.clone();
+        let generation = state.generation;
+        tokio::spawn(async move {
+            let mut rooms: Vec<(String, String)> = Vec::new();
+            let mut autojoin = Vec::new();
+            let request: Element = "<query xmlns='jabber:iq:private'><storage xmlns='storage:bookmarks'/></query>"
+                .parse()
+                .expect("a fixed request");
+            if let Ok(Some(query)) = ask(&out, Jid::from(me.clone()), IqRequest::Get(request)).await
+                && let Some(storage) = query.get_child("storage", "storage:bookmarks")
+            {
+                for conference in storage.children().filter(|child| child.name() == "conference") {
+                    let Some(room) = conference.attr("jid") else {
+                        continue;
+                    };
+                    let name = conference.attr("name").unwrap_or(room).to_owned();
+                    if matches!(conference.attr("autojoin"), Some("true" | "1")) {
+                        autojoin.push(room.to_owned());
+                    }
+                    rooms.push((room.to_owned(), name));
+                }
+            }
+            let service = format!("conference.{}", me.domain());
+            if let Ok(service) = Jid::new(&service)
+                && let Ok(Some(items)) =
+                    ask(&out, service, IqRequest::Get(DiscoItemsQuery { node: None, rsm: None }.into())).await
+                && let Ok(items) = DiscoItemsResult::try_from(items)
+            {
+                for item in items.items {
+                    let room = item.jid.to_string();
+                    if !rooms.iter().any(|(known, _)| *known == room) {
+                        let name = item.name.unwrap_or_else(|| room.split('@').next().unwrap_or(&room).to_owned());
+                        rooms.push((room, name));
+                    }
+                }
+            }
+            let _ = commands.send(Command::XmppIncoming {
+                generation,
+                incoming: Box::new(Incoming::Rooms { rooms, autojoin }),
             });
         });
     }
@@ -803,6 +977,9 @@ async fn session(
         report(Incoming::Failed(failure));
         return;
     }
+    // Our nickname in rooms: the user name.
+    let nick = jid.node().map(|node| node.as_str().to_owned()).unwrap_or_default();
+    let mut joined: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut client = Client::new_with_connector(jid, password, connector, Timeouts::default());
     loop {
         tokio::select! {
@@ -810,7 +987,8 @@ async fn session(
                 let Some(event) = event else { break };
                 match event {
                     XmppEvent::Online { bound_jid, .. } => {
-                        // Every connection that was not resumed starts afresh.
+                        // Every connection that was not resumed starts afresh, rooms included.
+                        joined.clear();
                         report(Incoming::Online { jid: bound_jid.to_bare().to_string() });
                         let _ = client.send_stanza(Presence::available().into()).await;
                         let roster = client
@@ -838,7 +1016,7 @@ async fn session(
                         });
                     }
                     XmppEvent::Stanza(stanza) => {
-                        if let Some(reply) = received(stanza, &report) {
+                        if let Some(reply) = received(stanza, &report, &nick) {
                             let _ = client.send_stanza(reply).await;
                         }
                     }
@@ -855,7 +1033,29 @@ async fn session(
                         Ok(Err(error)) => Some(error.to_string()),
                         Err(_) => Some("no connection to the server".to_owned()),
                     };
+                    if error.is_some() {
+                        report(Incoming::Offline("no connection to the server".to_owned()));
+                    }
                     let _ = commands.send(Command::Sent { chat, id, error });
+                }
+                Some(Out::Raw(stanza)) => {
+                    let _ = tokio::time::timeout(SEND_PATIENCE, client.send_stanza(stanza)).await;
+                }
+                Some(Out::Join { room }) => {
+                    if joined.insert(room.clone())
+                        && let Ok(seat) = Jid::new(&format!("{room}/{nick}"))
+                    {
+                        let mut presence = Presence::available();
+                        presence.to = Some(seat);
+                        presence.payloads.push(
+                            Muc {
+                                password: None,
+                                history: Some(History::new().with_maxstanzas(50)),
+                            }
+                            .into(),
+                        );
+                        let _ = client.send_stanza(presence.into()).await;
+                    }
                 }
                 Some(Out::Iq { to, request, reply }) => {
                     let answer = client.send_iq(Some(to), request).await;
@@ -883,13 +1083,28 @@ async fn session(
 }
 
 /// Reports what a stanza says, returning the reply it needs, if any.
-fn received(stanza: Stanza, report: &dyn Fn(Incoming)) -> Option<Stanza> {
+fn received(stanza: Stanza, report: &dyn Fn(Incoming), nick: &str) -> Option<Stanza> {
     match stanza {
         Stanza::Message(mut message) => {
-            if !matches!(message.type_, MessageType::Chat | MessageType::Normal) {
+            let room = message.type_ == MessageType::Groupchat;
+            if !room && !matches!(message.type_, MessageType::Chat | MessageType::Normal) {
                 return None;
             }
-            let chat = message.from.as_ref()?.to_bare().to_string();
+            let from = message.from.clone()?;
+            let chat = from.to_bare().to_string();
+            if let Ok(Some(receipt)) = message.extract_payload::<Receipt>() {
+                report(Incoming::Delivered {
+                    chat,
+                    id: receipt.id,
+                });
+                return None;
+            }
+            let state = message.extract_payload::<ChatState>().ok().flatten();
+            let wants_receipt = message
+                .extract_payload::<ReceiptRequest>()
+                .ok()
+                .flatten()
+                .is_some();
             let file = message
                 .extract_payload::<Oob>()
                 .ok()
@@ -901,6 +1116,14 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming)) -> Option<Stanza> {
                 .map(|(_, body)| body)
                 .unwrap_or_default();
             if body.trim().is_empty() && file.is_none() {
+                if let Some(state) = state
+                    && !room
+                {
+                    report(Incoming::Typing {
+                        chat,
+                        active: matches!(state, ChatState::Composing),
+                    });
+                }
                 return None;
             }
             // Messages kept while this account was offline carry when they were sent.
@@ -915,17 +1138,37 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming)) -> Option<Stanza> {
                 .map(|id| id.0.clone())
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(new_id);
+            let member = room.then(|| {
+                let member_nick = from
+                    .resource()
+                    .map(|resource| resource.as_str().to_owned())
+                    .unwrap_or_default();
+                let mine = member_nick == nick;
+                (from.to_string(), member_nick, mine)
+            });
+            let receipt = (wants_receipt && !room).then(|| {
+                XmppMessage::new(Some(from.clone()))
+                    .with_payload(Receipt { id: id.clone() })
+                    .into()
+            });
             report(Incoming::Message {
                 chat,
                 id,
                 body,
                 timestamp,
                 file,
+                member,
             });
-            None
+            // XEP-0184: tell the sender it arrived.
+            receipt
         }
         Stanza::Presence(presence) => {
-            let id = presence.from.as_ref()?.to_bare().to_string();
+            let from = presence.from.as_ref()?;
+            // A room's occupants come and go; the room itself has no presence.
+            if from.domain().as_str().starts_with("conference.") {
+                return None;
+            }
+            let id = from.to_bare().to_string();
             let online = match presence.type_ {
                 PresenceType::None => true,
                 PresenceType::Unavailable => false,
@@ -1307,7 +1550,7 @@ mod tests {
             });
         message.from = Some(Jid::new("ana@localhost/Spark").unwrap());
         let heard = std::cell::RefCell::new(Vec::new());
-        received(message.into(), &|incoming| heard.borrow_mut().push(incoming));
+        received(message.into(), &|incoming| heard.borrow_mut().push(incoming), "me");
         assert!(matches!(
             heard.into_inner().as_slice(),
             [Incoming::Message { file: Some(url), .. }] if url == "http://host/a.pdf"
@@ -1347,7 +1590,7 @@ mod tests {
         message.from = Some(Jid::new("ana@localhost/Spark").unwrap());
         message.id = Some(Id("abc".into()));
         let heard = std::cell::RefCell::new(Vec::new());
-        assert!(received(message.into(), &|incoming| heard.borrow_mut().push(incoming)).is_none());
+        assert!(received(message.into(), &|incoming| heard.borrow_mut().push(incoming), "me").is_none());
         match heard.into_inner().as_slice() {
             [Incoming::Message { chat, id, body, .. }] => {
                 assert_eq!((chat.as_str(), id.as_str(), body.as_str()), ("ana@localhost", "abc", "oi"));

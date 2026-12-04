@@ -943,7 +943,7 @@ fn sections(app: &App) -> Vec<Section> {
     let mut about_section = Section::new(translated(locale, "About"));
     about_section.block(
         vec![
-            "ZapFast".into(),
+            "Parley Hub".into(),
             translated(locale, "Keyboard shortcuts"),
             translated(locale, "Source code"),
         ],
@@ -1864,7 +1864,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
             theme::text(
                 ui,
-                format!("ZapFast {}", env!("CARGO_PKG_VERSION")),
+                format!("Parley Hub {}", env!("CARGO_PKG_VERSION")),
                 theme::semibold(16.0),
                 palette.text,
             );
@@ -1872,7 +1872,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
                 ui,
                 crate::i18n::gettext(
                     app.locale,
-                    "A native WhatsApp client built with Rust, egui, and whatsapp-rust.",
+                    "WhatsApp, Microsoft Teams and Openfire/Spark in one native app.",
                 ),
                 theme::regular(13.0),
                 palette.secondary,

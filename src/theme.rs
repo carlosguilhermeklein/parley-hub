@@ -105,6 +105,16 @@ pub enum BubbleStyle {
 }
 
 impl Palette {
+    /// This palette with another accent: what is lit, primary buttons and
+    /// links. Text on it stays white, which reads on every network's colour.
+    pub fn with_accent(mut self, accent: Color32, hover: Color32) -> Self {
+        self.accent = accent;
+        self.accent_hover = hover;
+        self.on_accent = Color32::WHITE;
+        self.link = hover;
+        self
+    }
+
     pub fn dark() -> Self {
         Self {
             dark: true,

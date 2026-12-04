@@ -68,6 +68,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .min((width - 48.0).max(1.0))
                 }
                 Dialog::CreatePoll(_) => 420.0,
+                Dialog::XmppBroadcast => 640.0,
                 Dialog::SendLocation(_) => 420.0,
                 Dialog::PollResults { .. }
                 | Dialog::InteractiveList { .. }
@@ -83,6 +84,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing.y = 8.0;
             match dialog {
                 Dialog::CreatePoll(chat) => super::polls::create(app, ui, &chat),
+                Dialog::XmppBroadcast => super::broadcast::show(app, ui),
                 Dialog::SendLocation(chat) => super::locations::send(app, ui, &chat),
                 Dialog::PollResults { chat, message } => {
                     super::polls::results(app, ui, &chat, &message)
@@ -513,6 +515,10 @@ fn new_chat(app: &mut App, ui: &mut egui::Ui) {
         &search_hint,
         width,
     );
+    if search.changed() {
+        app.actions
+            .push(Action::SearchPeople(app.new_chat_search.clone()));
+    }
     if ui.memory(|memory| memory.focused().is_none()) {
         search.request_focus();
     }
@@ -600,13 +606,17 @@ pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<crate::model::Cont
     let mut contacts: Vec<_> = contacts
         .into_values()
         .filter(|contact| {
-            crate::model::phone_of(&contact.id).is_some()
+            crate::model::person_chat(&contact.id)
                 && app.me.as_deref() != Some(contact.id.as_str())
                 && !app.chat(&contact.id).is_some_and(|chat| chat.locked)
                 && (needle.is_empty()
                     || crate::util::search_matches(
                         &crate::util::search_key(&app.display_name(&contact.id)),
                         needle,
+                    )
+                    // A Teams person also carries their e-mail address here.
+                    || app.contacts.get(&contact.id).and_then(|known| known.push_name.as_deref()).is_some_and(
+                        |other| crate::util::search_matches(&crate::util::search_key(other), needle),
                     )
                     || crate::model::phone_of(&contact.id)
                         .is_some_and(|phone| phone.contains(needle)))
@@ -1093,7 +1103,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui,
         crate::i18n::gettext(
             app.locale,
-            "A native WhatsApp client written in Rust with egui. It connects through whatsapp-rust. Messages are end-to-end encrypted on this device.",
+            "WhatsApp, Microsoft Teams and Openfire/Spark in one native app, written in Rust with egui. WhatsApp connects through whatsapp-rust and Teams through rusty-teams. Chats are kept encrypted on this computer.",
         ),
         theme::regular(13.0),
         palette.text,
@@ -1102,7 +1112,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui,
         crate::i18n::gettext(
             app.locale,
-            "This is an unofficial client. Using it may be against WhatsApp's terms of service and could get an account suspended.",
+            "This is an unofficial client. Using it may be against WhatsApp's or Microsoft's terms of service and could get an account suspended.",
         ),
         theme::regular(12.5),
         palette.secondary,
@@ -1119,6 +1129,12 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         {
             app.actions
                 .push(Action::OpenUrl(env!("CARGO_PKG_REPOSITORY").to_owned()));
+        }
+        theme::text(ui, "·", theme::regular(13.0), palette.dim);
+        if theme::link(ui, "rusty-teams", theme::medium(13.0), palette.link).clicked() {
+            app.actions.push(Action::OpenUrl(
+                "https://github.com/danieldaeschle/rusty-teams".to_owned(),
+            ));
         }
         theme::text(ui, "·", theme::regular(13.0), palette.dim);
         if theme::link(ui, "whatsapp-rust", theme::medium(13.0), palette.link).clicked() {

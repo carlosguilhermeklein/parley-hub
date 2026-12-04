@@ -171,6 +171,10 @@ pub struct Account {
     pub xmpp_certificate: Option<String>,
     /// Each Openfire/Spark contact's roster groups.
     pub xmpp_groups: HashMap<String, Vec<String>>,
+    /// A Teams account's teams, each with its channels' ids and names.
+    pub teams_channels: Vec<(String, Vec<(String, String)>)>,
+    /// A Teams account's activity feed, newest first.
+    pub teams_activity: Vec<crate::model::TeamsActivity>,
 }
 
 impl Account {
@@ -285,6 +289,8 @@ impl Account {
             xmpp_form: XmppForm::default(),
             xmpp_certificate: None,
             xmpp_groups: HashMap::new(),
+            teams_channels: Vec::new(),
+            teams_activity: Vec::new(),
         }
     }
 
@@ -342,6 +348,12 @@ impl Account {
     /// Whether this is an Openfire/Spark account rather than a WhatsApp number.
     pub fn is_xmpp(&self) -> bool {
         self.settings.xmpp.is_some()
+    }
+
+    /// Whether this is a WhatsApp number, whose WhatsApp-only features (polls,
+    /// stickers, view once, locations, its calls) the window offers.
+    pub fn is_whatsapp(&self) -> bool {
+        !self.is_xmpp() && !self.is_teams()
     }
 
     /// Whether this is a Microsoft Teams account rather than a WhatsApp number.

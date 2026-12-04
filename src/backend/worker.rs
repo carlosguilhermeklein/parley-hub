@@ -3986,6 +3986,10 @@ impl Worker {
 
     /// Queues a group metadata request, at the front when `force` is true.
     fn request_group_info(&mut self, id: &str, force: bool) {
+        // Teams and Openfire groups have no WhatsApp metadata to ask for.
+        if self.xmpp.is_some() || self.teams.is_some() {
+            return;
+        }
         if force {
             // Invalidate in-flight replies as soon as a replacement is queued.
             *self.group_info_generation.entry(id.to_owned()).or_default() += 1;
@@ -7479,7 +7483,10 @@ impl Worker {
             // Only an Openfire/Spark account's worker takes these, before here.
             Command::XmppLogin { .. }
             | Command::XmppIncoming { .. }
-            | Command::TeamsIncoming { .. } => {}
+            | Command::TeamsIncoming { .. }
+            | Command::SearchPeople { .. }
+            | Command::TeamsPanels
+            | Command::XmppBroadcast { .. } => {}
             Command::FetchBlocklist => self.fetch_blocklist(),
             Command::SetBlocked { chat, blocked } => self.set_blocked(chat, blocked),
             Command::BlocklistFetched { generation, result } => {

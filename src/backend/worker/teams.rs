@@ -16,14 +16,31 @@ pub(super) struct State {
     /// Names the running session; reports from an older one are ignored.
     generation: u64,
     out: Option<mpsc::UnboundedSender<Out>>,
+    /// Signed out here: the sign-in can only change after Parley Hub restarts.
+    signed_out: bool,
 }
+
+/// Marks a Teams sign-out, finished by deleting the web view's data at the next start.
+const SIGN_OUT_MARKER: &str = "teams-signed-out";
+/// Says what signing out of Teams needs.
+const SIGNED_OUT: &str =
+    "Signed out of Teams. Close and reopen Parley Hub to sign in again.";
 
 /// What the worker asks of a session.
 #[derive(Debug)]
 enum Out {
     /// The newest messages of a chat.
     History { chat: ChatId },
-    Send { chat: ChatId, text: String },
+    /// `root` makes it a reply in a channel's conversation.
+    Send {
+        chat: ChatId,
+        text: String,
+        root: Option<String>,
+    },
+    React { chat: ChatId, id: String, key: String },
+    Edit { chat: ChatId, id: String, text: String },
+    Delete { chat: ChatId, id: String },
+    Typing { chat: ChatId, active: bool },
     /// Files for a chat, the caption going with the first.
     SendFiles {
         chat: ChatId,
@@ -38,8 +55,16 @@ enum Out {
         file: TeamsFile,
         path: PathBuf,
     },
-    /// Someone's profile photo, saved at `path`.
-    Photo { id: String, path: PathBuf },
+    /// `person`'s profile photo, saved at `path` for the avatar `id`.
+    Photo {
+        id: String,
+        person: String,
+        path: PathBuf,
+    },
+    /// People in the directory named like `query`.
+    SearchPeople { query: String },
+    /// The teams, channels and activity feed, read again.
+    Panels,
     /// Tells Teams the chat is read up to `through_ms`.
     Read { chat: ChatId, through_ms: i64 },
     End,
@@ -65,6 +90,13 @@ pub enum Incoming {
         result: Result<String, String>,
     },
     Avatar { id: String, path: Option<PathBuf> },
+    /// A message deleted here.
+    Deleted { chat: ChatId, id: String },
+    /// The teams, each with its channels' ids and names.
+    Channels(Vec<(String, Vec<(String, String)>)>),
+    Activity(Vec<crate::model::TeamsActivity>),
+    /// People found in the directory: each one's one-to-one chat, name and e-mail.
+    People(Vec<(ChatId, String, Option<String>)>),
     /// A file sent from `path`: its message id on Teams and its caption, or
     /// why it was not sent.
     SentFile {
@@ -89,6 +121,8 @@ pub struct ChatEntry {
     id: ChatId,
     name: String,
     unread: bool,
+    /// When its newest message arrived, in Unix seconds; 0 when Teams does not say.
+    last_activity: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -99,6 +133,9 @@ pub struct Received {
     timestamp: i64,
     text: String,
     file: Option<TeamsFile>,
+    edited: bool,
+    /// The post a channel reply answers.
+    root: Option<String>,
 }
 
 /// The archive meta key holding the file a message carries.
@@ -109,6 +146,16 @@ fn file_key(chat: &str, id: &str) -> String {
 impl Worker {
     pub(super) fn start_teams(&mut self) {
         self.stop_teams();
+        if self.teams.as_ref().is_some_and(|state| state.signed_out) {
+            self.set_status(LinkStatus::Failed(SIGNED_OUT.to_owned()));
+            return;
+        }
+        // A sign-out asked for before this start: forget the web view's sign-in.
+        let marker = self.dirs.state.join(SIGN_OUT_MARKER);
+        if marker.exists() {
+            let _ = std::fs::remove_dir_all(self.dirs.state.join("teams-webview"));
+            let _ = std::fs::remove_file(&marker);
+        }
         let Some(state) = self.teams.as_mut() else {
             return;
         };
@@ -156,10 +203,24 @@ impl Worker {
                     self.teams_incoming(*incoming);
                 }
             }
-            Command::SendText { chat, text, .. } => {
+            Command::SendText {
+                chat,
+                text,
+                quoting,
+                ..
+            } => {
+                // In a channel, a reply joins the quoted post's conversation.
+                let root = quoting.filter(|_| chat.ends_with("@thread.tacv2")).map(|quoted| {
+                    self.archive
+                        .meta(&root_key(&chat, &quoted.id))
+                        .ok()
+                        .flatten()
+                        .unwrap_or(quoted.id)
+                });
                 if !self.ask_teams(Out::Send {
                     chat: chat.clone(),
                     text: text.clone(),
+                    root,
                 }) {
                     self.refuse(chat, None, Unsent::Text(text), Refusal::Offline);
                 }
@@ -268,9 +329,23 @@ impl Worker {
                     path,
                 });
             }
+            Command::SearchPeople { query } => {
+                self.ask_teams(Out::SearchPeople { query });
+            }
+            Command::TeamsPanels => {
+                self.ask_teams(Out::Panels);
+            }
             Command::FetchAvatar { id, full } => {
                 let path = self.avatar_file(&id, full);
-                if !self.ask_teams(Out::Photo { id: id.clone(), path }) {
+                // A one-to-one chat shows the other person's photo.
+                let me = self.me();
+                let person = other_in_one_to_one(&id, me.strip_prefix("8:orgid:").unwrap_or(&me))
+                    .map_or_else(|| id.clone(), |guid| format!("8:orgid:{guid}"));
+                if !self.ask_teams(Out::Photo {
+                    id: id.clone(),
+                    person,
+                    path,
+                }) {
                     self.emit(Event::Avatar {
                         id,
                         full,
@@ -279,9 +354,43 @@ impl Worker {
                 }
             }
             Command::Reconnect | Command::Relink => self.start_teams(),
-            Command::Unlink => self.emit(Event::Error(
-                "To sign out of Teams, remove this account.".to_owned(),
-            )),
+            Command::React {
+                chat,
+                message,
+                emoji,
+            } => match reaction_key(&emoji) {
+                Some(key) => {
+                    self.ask_teams(Out::React {
+                        chat,
+                        id: message,
+                        key: key.to_owned(),
+                    });
+                }
+                None if emoji.is_empty() => {}
+                None => self.emit(Event::Error(
+                    "Teams takes 👍 ❤️ 😂 😮 😢 and 😡 as reactions.".to_owned(),
+                )),
+            },
+            Command::EditText { chat, id, text, .. } => {
+                self.ask_teams(Out::Edit { chat, id, text });
+            }
+            Command::Revoke { chat, id } => {
+                self.ask_teams(Out::Delete { chat, id });
+            }
+            Command::Composing { chat, composing } => {
+                self.ask_teams(Out::Typing {
+                    chat,
+                    active: composing,
+                });
+            }
+            Command::Unlink => {
+                self.stop_teams();
+                let _ = std::fs::write(self.dirs.state.join(SIGN_OUT_MARKER), b"");
+                if let Some(state) = self.teams.as_mut() {
+                    state.signed_out = true;
+                }
+                self.set_status(LinkStatus::Failed(SIGNED_OUT.to_owned()));
+            }
             Command::RemoveAccount => {
                 self.stop_teams();
                 self.emit(Event::AccountRemoved);
@@ -315,7 +424,11 @@ impl Worker {
                         id: chat.id.clone(),
                         full_name: Some(chat.name.clone()),
                         first_name: None,
-                        push_name: None,
+                        // An e-mail a search learnt stays, for the next search.
+                        push_name: self
+                            .contacts
+                            .get(&chat.id)
+                            .and_then(|known| known.push_name.clone()),
                     };
                     let _ = self.archive.upsert_contact(&contact);
                     self.contacts.insert(contact.id.clone(), contact);
@@ -326,6 +439,9 @@ impl Worker {
                     if self.archive.ensure_chat(&chat.id, &chat.name).is_ok() && known {
                         let _ = self.archive.rename_chat(&chat.id, &chat.name);
                     }
+                    // Dated by Teams' last message, so a chat whose history is
+                    // not fetched yet still sorts and shows in the list.
+                    let _ = self.archive.touch_activity(&chat.id, chat.last_activity);
                     if !chat.unread {
                         let _ = self.archive.mark_read(&chat.id);
                     }
@@ -344,7 +460,24 @@ impl Worker {
                 let unread_before = self.archive.chat(&chat).ok().flatten().map(|row| row.unread);
                 for received in messages {
                     let from_me = received.sender == me;
-                    let push_name = received.sender_name.clone();
+                    let edited = received.edited;
+                    if let Some(root) = &received.root {
+                        let _ = self.archive.set_meta(&root_key(&chat, &received.id), root);
+                    }
+                    // A sender is named as a contact, so groups do not show '~Name'.
+                    if let Some(name) = &received.sender_name
+                        && !from_me
+                        && !self.contacts.contains_key(&received.sender)
+                    {
+                        let contact = Contact {
+                            id: received.sender.clone(),
+                            full_name: Some(name.clone()),
+                            first_name: None,
+                            push_name: None,
+                        };
+                        let _ = self.archive.upsert_contact(&contact);
+                        self.contacts.insert(contact.id.clone(), contact);
+                    }
                     let content = match &received.file {
                         Some(file) => {
                             if let Ok(json) = serde_json::to_string(file) {
@@ -374,13 +507,13 @@ impl Worker {
                             read_at: None,
                             quoted: None,
                             reactions: Vec::new(),
-                            edited: false,
+                            edited,
                             mentions: Vec::new(),
                             forwarded: false,
                             thumbnail: None,
                         },
                         None,
-                        push_name.as_deref().filter(|_| !from_me),
+                        None,
                     );
                 }
                 self.syncing = was_syncing;
@@ -422,6 +555,28 @@ impl Worker {
                 full: false,
                 path,
             }),
+            Incoming::Channels(teams) => self.emit(Event::TeamsChannels(teams)),
+            Incoming::Deleted { chat, id } => {
+                if let Ok(Some(mut message)) = self.archive.message(&chat, &id) {
+                    message.content = Content::Revoked;
+                    self.store_message(message, None, None);
+                }
+            }
+            Incoming::Activity(items) => self.emit(Event::TeamsActivity(items)),
+            Incoming::People(people) => {
+                for (id, name, mail) in people {
+                    // The e-mail rides along so a search by address finds them.
+                    let contact = Contact {
+                        id,
+                        full_name: Some(name),
+                        first_name: None,
+                        push_name: mail,
+                    };
+                    let _ = self.archive.upsert_contact(&contact);
+                    self.contacts.insert(contact.id.clone(), contact);
+                }
+                self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+            }
             Incoming::SentFile {
                 chat,
                 path,
@@ -538,7 +693,59 @@ fn chat_of(conversation: &str, me: &str) -> String {
     if conversation == NOTES {
         me.to_owned()
     } else {
-        conversation.to_owned()
+        // A channel reply's conversation is `<channel>;messageid=<post>`.
+        conversation
+            .split(";messageid=")
+            .next()
+            .unwrap_or(conversation)
+            .to_owned()
+    }
+}
+
+/// The archive meta key of the post a channel reply answers.
+fn root_key(chat: &str, id: &str) -> String {
+    format!("teams_root:{chat}:{id}")
+}
+
+/// Teams' name for a reaction, for the ones it has.
+fn reaction_key(emoji: &str) -> Option<&'static str> {
+    match emoji.trim_end_matches('\u{fe0f}') {
+        "👍" => Some("like"),
+        "❤" => Some("heart"),
+        "😂" => Some("laugh"),
+        "😮" => Some("surprised"),
+        "😢" => Some("sad"),
+        "😡" => Some("angry"),
+        _ => None,
+    }
+}
+
+/// Where a post goes: a channel's id takes a new post at its root, any
+/// other conversation a chat message.
+fn conversation_ref(conversation: &str) -> teams_chatsvc::ConversationRef {
+    if conversation.ends_with("@thread.tacv2") {
+        teams_chatsvc::ConversationRef::channel_root(conversation)
+    } else {
+        teams_chatsvc::ConversationRef::chat(conversation)
+    }
+}
+
+/// The id of a one-to-one chat not yet written in: Teams names it after its
+/// two members in order, and creates it with the first message.
+fn one_to_one_id(a: &str, b: &str) -> String {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    format!("19:{first}_{second}@unq.gbl.spaces")
+}
+
+/// The same pair the other way round, which older chats may be filed under.
+fn reversed_one_to_one(chat: &str) -> String {
+    match chat
+        .strip_prefix("19:")
+        .and_then(|pair| pair.strip_suffix("@unq.gbl.spaces"))
+        .and_then(|pair| pair.split_once('_'))
+    {
+        Some((a, b)) => format!("19:{b}_{a}@unq.gbl.spaces"),
+        None => chat.to_owned(),
     }
 }
 
@@ -584,7 +791,22 @@ fn received(message: &serde_json::Value) -> Option<Received> {
         timestamp,
         text,
         file: attachment(message),
+        edited: message["properties"]["edittime"]
+            .as_str()
+            .is_some_and(|time| !time.is_empty())
+            || message["properties"]["edittime"].as_i64().is_some(),
+        root: message["conversationLink"]
+            .as_str()
+            .or_else(|| message["conversationid"].as_str())
+            .and_then(|link| link.split(";messageid=").nth(1))
+            .map(str::to_owned)
+            .filter(|root| *root != id_of(message)),
     })
+}
+
+/// A message's own id, as text.
+fn id_of(message: &serde_json::Value) -> String {
+    teams_chatsvc::id_text(&message["id"]).unwrap_or_default()
 }
 
 /// The first file a message carries: one of its OneDrive/SharePoint files,
@@ -694,7 +916,7 @@ async fn session(
     commands: mpsc::UnboundedSender<Command>,
     mut requests: mpsc::UnboundedReceiver<Out>,
 ) {
-    use teams_chatsvc::{ChatListing, ConversationRef, Messages, Realtime, RealtimeEvent};
+    use teams_chatsvc::{ChatListing, Messages, Realtime, RealtimeEvent};
     let report = |incoming: Incoming| {
         let _ = commands.send(Command::TeamsIncoming {
             generation,
@@ -751,6 +973,7 @@ async fn session(
         }
     });
     let listing = ChatListing::new(&session);
+    panels(&session, &graph, &report).await;
     let chats = list_chats(&session, &listing, &my_guid).await;
     let recent: Vec<ChatId> = chats.iter().take(20).map(|chat| chat.id.clone()).collect();
     report(Incoming::Chats(chats));
@@ -758,6 +981,7 @@ async fn session(
         history(&listing, &chat, &chat, &report).await;
     }
     let mut realtime = Realtime::start(&session).await.ok();
+    let searches = Arc::new(std::sync::atomic::AtomicU64::new(0));
     loop {
         tokio::select! {
             event = async {
@@ -790,11 +1014,16 @@ async fn session(
                 Some(Out::History { chat }) => {
                     history(&listing, &chat, conversation_of(&chat, &my_id), &report).await
                 }
-                Some(Out::Send { chat, text }) => {
+                Some(Out::Send { chat, text, root }) => {
                     let properties = properties(&serde_json::json!([]));
+                    let conversation = conversation_of(&chat, &my_id);
+                    let target = match &root {
+                        Some(root) => teams_chatsvc::ConversationRef::channel_reply(conversation, root),
+                        None => conversation_ref(conversation),
+                    };
                     let result = Messages::new(&session)
                         .post_message(
-                            &ConversationRef::chat(conversation_of(&chat, &my_id)),
+                            &target,
                             &text_to_html(&text),
                             me.display_name.as_deref().unwrap_or_default(),
                             &properties,
@@ -803,8 +1032,8 @@ async fn session(
                         .map_err(|error| error.to_string());
                     report(Incoming::Sent { chat, text, result });
                 }
-                Some(Out::Photo { id, path }) => {
-                    let guid = id.strip_prefix("8:orgid:").unwrap_or(&id).to_owned();
+                Some(Out::Photo { id, person, path }) => {
+                    let guid = person.strip_prefix("8:orgid:").unwrap_or(&person).to_owned();
                     let photo = graph
                         .user_photos(&[guid])
                         .await
@@ -842,6 +1071,110 @@ async fn session(
                     let result = download(&session, &graph, &file, path).await;
                     let _ = commands.send(Command::Downloaded { card, chat, id, result });
                 }
+                Some(Out::Panels) => panels(&session, &graph, &report).await,
+                Some(Out::React { chat, id, key }) => {
+                    let target = conversation_ref(conversation_of(&chat, &my_id));
+                    if let Err(error) = Messages::new(&session).set_emotion(&target, &id, &key).await {
+                        log::warn!("teams: reaction not sent: {error}");
+                    }
+                }
+                Some(Out::Edit { chat, id, text }) => {
+                    let conversation = conversation_of(&chat, &my_id).to_owned();
+                    let target = conversation_ref(&conversation);
+                    match Messages::new(&session).edit_message(&target, &id, &text_to_html(&text)).await {
+                        // Read back, so the chat shows the text as Teams keeps it.
+                        Ok(()) => {
+                            if let Ok(message) = listing.message(&conversation, &id).await
+                                && let Some(received) = received(&message)
+                            {
+                                report(Incoming::Messages { chat, messages: vec![received], history: true });
+                            }
+                        }
+                        Err(error) => log::warn!("teams: message not edited: {error}"),
+                    }
+                }
+                Some(Out::Delete { chat, id }) => {
+                    let target = conversation_ref(conversation_of(&chat, &my_id));
+                    match Messages::new(&session).soft_delete_message(&target, &id).await {
+                        Ok(()) => report(Incoming::Deleted { chat, id }),
+                        Err(error) => log::warn!("teams: message not deleted: {error}"),
+                    }
+                }
+                Some(Out::Typing { chat, active }) => {
+                    let target = conversation_ref(conversation_of(&chat, &my_id));
+                    let _ = Messages::new(&session).send_typing(&target, active).await;
+                }
+                Some(Out::SearchPeople { query }) => {
+                    // Off the session's loop: typing must not hold messages up.
+                    // Only the last query typed in a short pause is looked up.
+                    let asked = searches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let latest = searches.clone();
+                    let graph = teams_graph::Graph::new(session.clone());
+                    let lookup = teams_chatsvc::UserProfiles::new(&session);
+                    let chats = teams_chatsvc::ChatListing::new(&session);
+                    let my_guid = my_guid.clone();
+                    let commands = commands.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        if latest.load(std::sync::atomic::Ordering::SeqCst) != asked {
+                            return;
+                        }
+                        let mut people: Vec<(String, String, Option<String>)> = graph
+                            .search_people(&query)
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|user| {
+                                let mail = user.mail.clone().or(user.user_principal_name.clone());
+                                let name = user
+                                    .display_name
+                                    .or(user.mail)
+                                    .unwrap_or_else(|| user.id.clone());
+                                (user.id, name, mail)
+                            })
+                            .collect();
+                        // Teams finds someone of another organization only by
+                        // their full address, as its own search box does.
+                        if query.contains('@') {
+                            for profile in lookup.search_external(&query).await.unwrap_or_default() {
+                                let guid = profile.user_id.rsplit(':').next().unwrap_or_default().to_owned();
+                                if guid.is_empty() || people.iter().any(|(id, _, _)| *id == guid) {
+                                    continue;
+                                }
+                                let mail = profile.email.clone().or_else(|| Some(query.clone()));
+                                let name = profile
+                                    .display_name
+                                    .or(profile.email)
+                                    .unwrap_or_else(|| query.clone());
+                                people.push((guid, name, mail));
+                            }
+                        }
+                        people.retain(|(guid, _, _)| *guid != my_guid);
+                        if people.is_empty() {
+                            return;
+                        }
+                        // Each person's one-to-one chat: the one Teams already
+                        // has, in whichever order it wrote the pair, or a new one.
+                        let mut found = Vec::with_capacity(people.len());
+                        for (guid, name, mail) in people.into_iter().take(8) {
+                            let sorted = one_to_one_id(&my_guid, &guid);
+                            let reversed = reversed_one_to_one(&sorted);
+                            let chat = if chats.conversation(&sorted).await.is_err()
+                                && chats.conversation(&reversed).await.is_ok()
+                            {
+                                reversed
+                            } else {
+                                sorted
+                            };
+                            found.push((chat, name, mail));
+                        }
+                        let people = found;
+                        let _ = commands.send(Command::TeamsIncoming {
+                            generation,
+                            incoming: Box::new(Incoming::People(people)),
+                        });
+                    });
+                }
                 Some(Out::Read { chat, through_ms }) => {
                     let horizon = teams_chatsvc::read_horizon::read_up_to(
                         chrono::DateTime::from_timestamp_millis(through_ms).unwrap_or_default(),
@@ -876,7 +1209,7 @@ async fn send_file(
     file_name: &str,
     caption: Option<&str>,
 ) -> Result<String, String> {
-    use teams_chatsvc::{ConversationRef, Messages};
+    use teams_chatsvc::Messages;
     // shortcut: the file is read whole, as rusty-teams' upload takes it; stream it if large files matter.
     let bytes = tokio::fs::read(path)
         .await
@@ -926,7 +1259,7 @@ async fn send_file(
     };
     Messages::new(session)
         .post_message(
-            &ConversationRef::chat(conversation),
+            &conversation_ref(conversation),
             &html,
             display_name,
             &properties(&files),
@@ -1012,6 +1345,47 @@ async fn download(
     Ok(path)
 }
 
+/// Reads the teams with their channels and the activity feed, for the rail's
+/// Teams tabs.
+#[cfg(windows)]
+async fn panels(
+    session: &teams_session::Session,
+    graph: &teams_graph::Graph,
+    report: &(dyn Fn(Incoming) + Sync),
+) {
+    if let Ok(teams) = graph.joined_teams().await {
+        let mut listed = Vec::with_capacity(teams.len());
+        for team in teams {
+            let channels = graph
+                .channels(&team.id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|channel| (channel.id, channel.display_name))
+                .collect();
+            listed.push((team.display_name, channels));
+        }
+        listed.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        report(Incoming::Channels(listed));
+    }
+    if let Ok(snapshot) = teams_chatsvc::ActivityFeed::new(session).snapshot().await {
+        let mut items: Vec<crate::model::TeamsActivity> = snapshot
+            .items
+            .iter()
+            .map(|item| crate::model::TeamsActivity {
+                chat: item.source_thread_id.clone(),
+                place: item.thread_topic.clone().unwrap_or_default(),
+                who: item.source_user_name.clone(),
+                preview: html_to_text(&item.preview),
+                timestamp: item.timestamp_ms / 1000,
+                read: snapshot.is_read(item),
+            })
+            .collect();
+        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        report(Incoming::Activity(items));
+    }
+}
+
 /// The newest chats, named by their topic or by the people in them.
 #[cfg(windows)]
 async fn list_chats(
@@ -1020,16 +1394,17 @@ async fn list_chats(
     my_guid: &str,
 ) -> Vec<ChatEntry> {
     let mut conversations = Vec::new();
-    let mut url = listing.first_page_url(50);
-    // Two pages: the chats anyone still reads, without waiting on years of them.
-    for _ in 0..2 {
+    let mut url = listing.first_page_url(100);
+    // The newest 200 chats: channels and service streams share the list and do
+    // not count. Older chats are found by searching for the person.
+    for _ in 0..10 {
         let Ok(page) = listing.page(&url).await else {
             break;
         };
         conversations.extend(page.conversations.into_iter().filter(is_chat));
         match page.next_url {
-            Some(next) => url = next,
-            None => break,
+            Some(next) if conversations.len() < 200 => url = next,
+            _ => break,
         }
     }
     let others: Vec<String> = conversations
@@ -1079,9 +1454,14 @@ async fn list_chats(
                     .unwrap_or_else(|| "Teams chat".to_owned()),
             },
         };
-        let unread = teams_chatsvc::ReadHorizon::from_conversation(&conversation)
-            .is_unread(&format!("8:orgid:{my_guid}"));
-        chats.push(ChatEntry { id, name, unread });
+        let horizon = teams_chatsvc::ReadHorizon::from_conversation(&conversation);
+        let unread = horizon.is_unread(&format!("8:orgid:{my_guid}"));
+        chats.push(ChatEntry {
+            id,
+            name,
+            unread,
+            last_activity: horizon.last_message_ms / 1000,
+        });
     }
     chats
 }
@@ -1133,10 +1513,32 @@ mod tests {
             other_in_one_to_one("19:me_ana@unq.gbl.spaces", "me").as_deref(),
             Some("ana")
         );
+        // A chat not yet written in is named after its two members in order.
+        assert_eq!(one_to_one_id("b", "a"), "19:a_b@unq.gbl.spaces");
+        assert_eq!(reversed_one_to_one("19:a_b@unq.gbl.spaces"), "19:b_a@unq.gbl.spaces");
+        // A channel is a group, and a post there starts at its root.
+        assert_eq!(ChatKind::from_id("19:c@thread.tacv2"), ChatKind::Group);
+        assert!(matches!(
+            conversation_ref("19:c@thread.tacv2"),
+            teams_chatsvc::ConversationRef::ChannelRoot { .. }
+        ));
+        assert!(matches!(
+            conversation_ref("19:a_b@unq.gbl.spaces"),
+            teams_chatsvc::ConversationRef::Chat { .. }
+        ));
+        // Group chats and meetings are groups; one-to-one chats are not.
+        use crate::model::ChatKind;
+        assert_eq!(ChatKind::from_id("19:x@thread.v2"), ChatKind::Group);
+        assert_eq!(ChatKind::from_id("19:meeting_x@thread.v2"), ChatKind::Group);
+        assert_eq!(ChatKind::from_id("19:a_b@unq.gbl.spaces"), ChatKind::Direct);
+        assert_eq!(other_in_one_to_one(&one_to_one_id("me", "ana"), "me").as_deref(), Some("ana"));
         // The chat with ourselves is Teams' notes, both ways.
         assert_eq!(conversation_of("8:orgid:me", "8:orgid:me"), "48:notes");
         assert_eq!(conversation_of("19:x@thread.v2", "8:orgid:me"), "19:x@thread.v2");
         assert_eq!(chat_of("48:notes", "8:orgid:me"), "8:orgid:me");
+        assert_eq!(chat_of("19:c@thread.tacv2;messageid=42", "8:orgid:me"), "19:c@thread.tacv2");
+        assert_eq!(reaction_key("❤\u{fe0f}"), Some("heart"));
+        assert_eq!(reaction_key("🦀"), None);
     }
 
     #[test]
@@ -1158,6 +1560,8 @@ mod tests {
                 timestamp: 1_700_000_000,
                 text: "Bom dia".into(),
                 file: None,
+                edited: false,
+                root: None,
             })
         );
         let with_file = serde_json::json!({

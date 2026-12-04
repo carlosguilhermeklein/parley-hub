@@ -367,13 +367,19 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         }
         None => None,
     };
+    let id: String = row.get(0)?;
     let kind: String = row.get(2)?;
+    // A Teams group chat filed before its kind was known reads as the group it is.
+    let kind = match ChatKind::from_id(&id) {
+        ChatKind::Group => ChatKind::Group,
+        _ => kind_from_name(&kind),
+    };
     let participants: String = row.get(13)?;
     Ok(Chat {
-        id: row.get(0)?,
+        id,
         name: row.get(1)?,
         group_subject_known: row.get(18)?,
-        kind: kind_from_name(&kind),
+        kind,
         last_activity: row.get(3)?,
         unread: row.get(4)?,
         marked_unread: row.get(20)?,

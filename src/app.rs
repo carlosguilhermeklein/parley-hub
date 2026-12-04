@@ -590,6 +590,10 @@ pub struct App {
     pub chat_lock_confirm: String,
     pub chat_lock_error: bool,
     pub new_chat_search: String,
+    /// What a Teams account's second rail tab shows.
+    pub teams_tab: crate::model::TeamsTab,
+    /// The Openfire/Spark mass message being written.
+    pub broadcast: crate::model::Broadcast,
     /// Last answer from the slow code verifier, keyed by what was checked.
     chat_lock_check: std::cell::RefCell<Option<(String, Option<String>, bool)>>,
     /// Receipts of the message whose "Message info" is open.
@@ -1650,6 +1654,8 @@ impl App {
             chat_lock_confirm: String::new(),
             chat_lock_error: false,
             new_chat_search: String::new(),
+            teams_tab: crate::model::TeamsTab::default(),
+            broadcast: crate::model::Broadcast::default(),
             chat_lock_check: Default::default(),
             message_receipts: None,
             receipts_watch: None,
@@ -2126,6 +2132,18 @@ impl App {
         target
             .backend
             .send(Command::XmppLogin { account, password });
+    }
+
+    /// Asks a Teams account's directory for people named like `query`, so
+    /// people never written to can be found; other accounts know only their
+    /// own contacts.
+    fn search_people(&self, query: &str) {
+        let query = query.trim();
+        if self.is_teams() && query.chars().count() >= 3 {
+            self.backend.send(Command::SearchPeople {
+                query: query.to_owned(),
+            });
+        }
     }
 
     /// Adds an account of `kind` beside the ones here.
@@ -3522,6 +3540,12 @@ impl App {
                     || needle.is_empty()
                     || self.name_matches(&self.chat_title(chat), &needle)
                     || chat.phone().is_some_and(|phone| phone.contains(&needle))
+                    // A Teams one-to-one is found by the person's e-mail too.
+                    || self
+                        .contacts
+                        .get(&chat.id)
+                        .and_then(|contact| contact.push_name.as_deref())
+                        .is_some_and(|other| self.name_matches(other, &needle))
                     || chat
                         .last
                         .as_ref()
@@ -3570,7 +3594,7 @@ impl App {
         let mut contacts: Vec<&Contact> = self
             .contacts
             .values()
-            .filter(|contact| crate::model::phone_of(&contact.id).is_some())
+            .filter(|contact| crate::model::person_chat(&contact.id))
             .filter(|contact| self.me.as_deref() != Some(contact.id.as_str()))
             // Looking each contact up among the chats one by one made every
             // keystroke cost contacts × chats.
@@ -3579,11 +3603,12 @@ impl App {
                 contact
                     .display_name()
                     .is_some_and(|name| self.name_matches(name, &needle))
+                    // A Teams person also carries their e-mail address here.
                     || contact
-                        .id
-                        .split('@')
-                        .next()
-                        .is_some_and(|phone| phone.contains(&needle))
+                        .push_name
+                        .as_deref()
+                        .is_some_and(|other| self.name_matches(other, &needle))
+                    || crate::model::phone_of(&contact.id).is_some_and(|phone| phone.contains(&needle))
             })
             .collect();
         contacts
@@ -5081,6 +5106,8 @@ impl App {
             Event::AccountRemoved => {}
             Event::XmppCertificate { sha256 } => self.xmpp_certificate = Some(sha256),
             Event::XmppGroups(groups) => self.xmpp_groups = groups.into_iter().collect(),
+            Event::TeamsChannels(teams) => self.teams_channels = teams,
+            Event::TeamsActivity(items) => self.teams_activity = items,
             Event::ArchiveFailed { archived, failure } => {
                 use crate::backend::ArchiveFailure;
                 let message = match failure {
@@ -7357,6 +7384,14 @@ impl App {
                 Palette::light()
             }
         });
+        // Each network wears its own colour, so the account on screen reads at a glance.
+        let palette = if self.is_teams() {
+            palette.with_accent(egui::Color32::from_rgb(0x62, 0x64, 0xa7), egui::Color32::from_rgb(0x7b, 0x7e, 0xc4))
+        } else if self.is_xmpp() {
+            palette.with_accent(egui::Color32::from_rgb(0xd9, 0x62, 0x0b), egui::Color32::from_rgb(0xe8, 0x7a, 0x2c))
+        } else {
+            palette
+        };
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -9659,6 +9694,7 @@ impl App {
                 if !self.chat_lock_authenticated() && !self.secret_code_matched() {
                     self.close_locked_folder();
                 }
+                self.search_people(&query);
                 if query.is_empty() || self.locked_folder_open() || self.secret_code_matched() {
                     self.search_hits.clear();
                     self.search_due = None;
@@ -10191,6 +10227,30 @@ impl App {
             Action::AddAccount => self.add_account(NewAccount::WhatsApp),
             Action::AddXmppAccount => self.add_account(NewAccount::Xmpp),
             Action::AddTeamsAccount => self.add_account(NewAccount::Teams),
+            Action::SearchPeople(query) => self.search_people(&query),
+            Action::SendBroadcast => {
+                let text = self.broadcast.text.trim().to_owned();
+                if self.is_xmpp() && !text.is_empty() && !self.broadcast.to.is_empty() {
+                    // Signed like any other message from this account.
+                    let text = self.account().settings.format_attendant_message(&text);
+                    self.backend.send(Command::XmppBroadcast {
+                        to: self.broadcast.to.iter().cloned().collect(),
+                        text,
+                        alert: self.broadcast.alert,
+                    });
+                    let count = self.broadcast.to.len();
+                    self.broadcast.text.clear();
+                    self.dialog = None;
+                    self.toast(
+                        crate::i18n::gettext(self.locale, "Mass message sent to {count} contacts.")
+                            .replace("{count}", &count.to_string()),
+                    );
+                }
+            }
+            Action::SetTeamsTab(tab) => {
+                self.teams_tab = tab;
+                self.backend.send(Command::TeamsPanels);
+            }
             Action::XmppSignIn { trust } => self.xmpp_sign_in(trust),
             Action::CancelAddAccount => {
                 // Back to the account the window showed before; leaving an
@@ -21852,6 +21912,59 @@ mod tests {
             )),
             "empty attachment caption stays None"
         );
+    }
+
+    #[test]
+    fn a_mass_message_goes_to_the_ticked_spark_contacts_signed() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.broadcast.text = "Reunião às 15h".into();
+        app.broadcast.to.insert("ana@localhost".into());
+        // A WhatsApp number never sends one.
+        app.apply(Action::SendBroadcast, &ctx);
+        assert!(std::iter::from_fn(|| commands.try_recv().ok()).all(|command| !matches!(command, Command::XmppBroadcast { .. })));
+        app.account_mut().settings.xmpp = Some(crate::settings::XmppAccount::default());
+        app.account_mut().settings.attendant_enabled = true;
+        app.account_mut().settings.attendant_name = "Carlos".into();
+        app.apply(Action::SendBroadcast, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::XmppBroadcast { to, text, alert: false }
+                    if to == ["ana@localhost"] && text == "*Carlos:*\nReunião às 15h"
+            )),
+            "the ticked contacts get the signed text"
+        );
+        assert!(app.broadcast.text.is_empty());
+    }
+
+    #[test]
+    fn a_teams_person_is_found_by_name_and_by_e_mail() {
+        let mut app = app();
+        let id = "19:me_ana@unq.gbl.spaces";
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: Some("Ana Souza".into()),
+                first_name: None,
+                push_name: Some("ana.souza@corp.com".into()),
+            },
+        );
+        for query in ["Ana", "ana.souza@corp.com"] {
+            app.search = query.into();
+            let found: Vec<&str> = app
+                .matching_contacts()
+                .iter()
+                .map(|contact| contact.id.as_str())
+                .collect();
+            assert_eq!(found, [id], "searching {query}");
+        }
+        // A Teams group is a chat, never a person to start one with.
+        assert!(!crate::model::person_chat("19:x@thread.v2"));
+        assert!(!Chat::new("19:x@thread.v2".into(), "Team".into()).can_leave(&[]));
     }
 
     #[test]

@@ -11,26 +11,28 @@ use crate::theme;
 
 /// One contact as the list draws it.
 #[derive(Debug, PartialEq, Eq)]
-struct Row {
-    id: String,
-    name: String,
-    online: bool,
+pub(super) struct Row {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) online: bool,
 }
 
 /// The roster's groups in name order, contacts without one last under
 /// `ungrouped`, each with who is online first and then by name. A contact in
 /// several groups is in each, as in Spark. `query` keeps names or ids that
 /// contain it, ignoring case.
-fn grouped(
+pub(super) fn grouped(
     contacts: &HashMap<String, Contact>,
     groups: &HashMap<String, Vec<String>>,
     presence: &HashMap<String, Presence>,
     query: &str,
     ungrouped: &str,
+    rooms: &str,
 ) -> Vec<(String, Vec<Row>)> {
     let query = query.trim().to_lowercase();
     let mut filed: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     let mut rest = Vec::new();
+    let mut room_rows = Vec::new();
     for contact in contacts.values() {
         let name = contact
             .full_name
@@ -47,6 +49,16 @@ fn grouped(
             name,
             online: presence.get(&contact.id).is_some_and(|seen| seen.online),
         };
+        // Rooms on the conference service gather under their own heading.
+        if contact
+            .id
+            .rsplit('@')
+            .next()
+            .is_some_and(|domain| domain.starts_with("conference."))
+        {
+            room_rows.push(row(name));
+            continue;
+        }
         match groups.get(&contact.id).filter(|names| !names.is_empty()) {
             Some(names) => {
                 for group in names {
@@ -57,6 +69,9 @@ fn grouped(
         }
     }
     let mut list: Vec<(String, Vec<Row>)> = filed.into_iter().collect();
+    if !room_rows.is_empty() {
+        list.insert(0, (rooms.to_owned(), room_rows));
+    }
     if !rest.is_empty() {
         list.push((ungrouped.to_owned(), rest));
     }
@@ -74,13 +89,27 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let ungrouped = crate::i18n::gettext(locale, "Other contacts");
+    let rooms = crate::i18n::gettext(locale, "Rooms");
     let groups = grouped(
         &app.contacts,
         &app.xmpp_groups,
         &app.presence,
         &app.calls_search,
         &ungrouped,
+        &rooms,
     );
+    // Spark's "Send mass message", for the people in the list.
+    if theme::soft_button(
+        ui,
+        &palette,
+        Some(crate::theme::Icon::Send),
+        &crate::i18n::gettext(locale, "Send mass message"),
+        false,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ShowDialog(crate::model::Dialog::XmppBroadcast));
+    }
     if groups.is_empty() {
         ui.add_space(24.0);
         theme::paragraph(
@@ -190,7 +219,7 @@ mod tests {
                 last_seen: None,
             },
         )]);
-        let list = grouped(&contacts, &groups, &presence, "", "Outros");
+        let list = grouped(&contacts, &groups, &presence, "", "Outros", "Salas");
         let names: Vec<(&str, Vec<&str>)> = list
             .iter()
             .map(|(group, rows)| (group.as_str(), rows.iter().map(|row| row.name.as_str()).collect()))
@@ -203,7 +232,7 @@ mod tests {
                 ("Outros", vec!["Dani"]),
             ]
         );
-        let found = grouped(&contacts, &groups, &presence, "DAN", "Outros");
+        let found = grouped(&contacts, &groups, &presence, "DAN", "Outros", "Salas");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1[0].id, "dani@localhost");
     }
