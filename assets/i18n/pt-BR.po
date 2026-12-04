@@ -4343,3 +4343,30 @@ msgstr "Ocultar usuários offline"
 #, rust-format
 msgid "Mass message sent to {count} contacts."
 msgstr "Mensagem em massa enviada para {count} contatos."
+
+#: src/ui/conversation.rs
+msgid "Call attention"
+msgstr "Chamar a atenção"
+
+#: src/app.rs
+#, rust-format
+msgid "You called {name}'s attention."
+msgstr "Você chamou a atenção de {name}."
+
+#: src/app.rs
+#, rust-format
+msgid "{name} called your attention."
+msgstr "{name} chamou a sua atenção."
+
+#: src/app.rs
+msgid "Wait a moment before calling attention again."
+msgstr "Aguarde um instante antes de chamar a atenção novamente."
+
+#: src/app.rs
+msgid "Downloading attachment to forward…"
+msgstr "Baixando anexo para encaminhar…"
+
+#: src/app.rs
+#, rust-format
+msgid "Forwarded to {account}."
+msgstr "Encaminhado para {account}."

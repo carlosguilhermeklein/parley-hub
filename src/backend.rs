@@ -22,7 +22,7 @@ mod read_sync;
 pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
-mod worker;
+pub(crate) mod worker;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
@@ -1063,6 +1063,10 @@ pub enum Command {
         text: String,
         alert: bool,
     },
+    /// Sends an XEP-0224 / Spark buzz attention alert to an Openfire/Spark contact.
+    XmppAttention {
+        chat: ChatId,
+    },
     /// What a Teams session reported; `generation` names the session.
     TeamsIncoming {
         generation: u64,
@@ -1679,6 +1683,8 @@ pub enum Event {
     XmppCertificate { sha256: String },
     /// The Openfire/Spark roster's groups: each contact with its groups.
     XmppGroups(Vec<(String, Vec<String>)>),
+    /// An Openfire/Spark contact called our attention (XEP-0224 / Spark buzz).
+    Attention { chat: ChatId },
     /// A Teams account's teams, each with its channels' ids and names.
     TeamsChannels(Vec<(String, Vec<(String, String)>)>),
     /// A Teams account's activity feed, newest first.

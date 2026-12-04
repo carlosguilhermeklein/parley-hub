@@ -383,6 +383,68 @@ impl Worker {
                     active: composing,
                 });
             }
+            Command::ForwardLimit {
+                from_chat,
+                messages,
+            } => self.emit(Event::ForwardLimit {
+                from_chat,
+                messages,
+                limit: crate::model::FORWARD_LIMIT,
+            }),
+            Command::Forward {
+                from_chat,
+                messages,
+                to_chats,
+            } => {
+                if to_chats.len() > crate::model::FORWARD_LIMIT {
+                    self.emit(Event::Error(format!(
+                        "Messages can be forwarded to up to {} chats at once",
+                        crate::model::FORWARD_LIMIT
+                    )));
+                } else {
+                    let cache = self.dirs.media_cache_dir();
+                    for to_chat in to_chats {
+                        for message_id in &messages {
+                            let Some(row) =
+                                self.archive.message(&from_chat, message_id).ok().flatten()
+                            else {
+                                continue;
+                            };
+                            if let Some(source) = row
+                                .content
+                                .media()
+                                .and_then(|media| media.path.as_deref())
+                                .filter(|path| path.exists())
+                            {
+                                let name = super::xmpp::forwarded_file_name(&row.content, source);
+                                let path = super::xmpp::stage_forwarded_file(&cache, source, &name)
+                                    .unwrap_or_else(|_| source.to_path_buf());
+                                let caption = super::xmpp::forwarded_caption(&row.content);
+                                if !self.ask_teams(Out::SendFiles {
+                                    chat: to_chat.clone(),
+                                    paths: vec![path],
+                                    caption,
+                                }) {
+                                    self.refuse(
+                                        to_chat.clone(),
+                                        None,
+                                        Unsent::Text(String::new()),
+                                        Refusal::Offline,
+                                    );
+                                }
+                            } else if let Some(text) = super::xmpp::forwarded_text(&row)
+                                && !self.ask_teams(Out::Send {
+                                    chat: to_chat.clone(),
+                                    text: text.clone(),
+                                    root: None,
+                                })
+                            {
+                                self.refuse(to_chat.clone(), None, Unsent::Text(text), Refusal::Offline);
+                            }
+                        }
+                    }
+                }
+            }
             Command::Unlink => {
                 self.stop_teams();
                 let _ = std::fs::write(self.dirs.state.join(SIGN_OUT_MARKER), b"");

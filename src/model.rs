@@ -3072,6 +3072,8 @@ pub enum Action {
     /// Adds a chat to the forwarding dialog's recipients or removes it,
     /// within the forwarding limit. Nothing is sent.
     ToggleForwardRecipient(ChatId),
+    /// Picks which linked account the forwarding dialog lists and sends to.
+    SelectForwardAccount(AccountId),
     /// Shows the chosen recipients for confirmation (two or more).
     ReviewForward,
     /// Returns from the confirmation to the recipient list, keeping it.
@@ -3513,6 +3515,8 @@ pub enum Action {
     SetTeamsTab(TeamsTab),
     /// Sends the mass message drafted in its dialog.
     SendBroadcast,
+    /// Calls the other person's attention in an Openfire/Spark chat (buzz).
+    SendAttention(ChatId),
     /// Signs the Openfire/Spark account on screen in with its form; `trust`
     /// pins the certificate the server just showed.
     XmppSignIn { trust: bool },
