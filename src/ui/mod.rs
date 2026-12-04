@@ -7,6 +7,7 @@ pub mod call;
 pub mod calls;
 mod chat_export;
 pub mod chats;
+mod broadcast;
 mod contacts;
 mod teams;
 pub mod conversation;

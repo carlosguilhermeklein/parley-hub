@@ -592,6 +592,8 @@ pub struct App {
     pub new_chat_search: String,
     /// What a Teams account's second rail tab shows.
     pub teams_tab: crate::model::TeamsTab,
+    /// The Openfire/Spark mass message being written.
+    pub broadcast: crate::model::Broadcast,
     /// Last answer from the slow code verifier, keyed by what was checked.
     chat_lock_check: std::cell::RefCell<Option<(String, Option<String>, bool)>>,
     /// Receipts of the message whose "Message info" is open.
@@ -1653,6 +1655,7 @@ impl App {
             chat_lock_error: false,
             new_chat_search: String::new(),
             teams_tab: crate::model::TeamsTab::default(),
+            broadcast: crate::model::Broadcast::default(),
             chat_lock_check: Default::default(),
             message_receipts: None,
             receipts_watch: None,
@@ -10225,6 +10228,25 @@ impl App {
             Action::AddXmppAccount => self.add_account(NewAccount::Xmpp),
             Action::AddTeamsAccount => self.add_account(NewAccount::Teams),
             Action::SearchPeople(query) => self.search_people(&query),
+            Action::SendBroadcast => {
+                let text = self.broadcast.text.trim().to_owned();
+                if self.is_xmpp() && !text.is_empty() && !self.broadcast.to.is_empty() {
+                    // Signed like any other message from this account.
+                    let text = self.account().settings.format_attendant_message(&text);
+                    self.backend.send(Command::XmppBroadcast {
+                        to: self.broadcast.to.iter().cloned().collect(),
+                        text,
+                        alert: self.broadcast.alert,
+                    });
+                    let count = self.broadcast.to.len();
+                    self.broadcast.text.clear();
+                    self.dialog = None;
+                    self.toast(
+                        crate::i18n::gettext(self.locale, "Mass message sent to {count} contacts.")
+                            .replace("{count}", &count.to_string()),
+                    );
+                }
+            }
             Action::SetTeamsTab(tab) => {
                 self.teams_tab = tab;
                 self.backend.send(Command::TeamsPanels);
@@ -21890,6 +21912,32 @@ mod tests {
             )),
             "empty attachment caption stays None"
         );
+    }
+
+    #[test]
+    fn a_mass_message_goes_to_the_ticked_spark_contacts_signed() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.broadcast.text = "Reunião às 15h".into();
+        app.broadcast.to.insert("ana@localhost".into());
+        // A WhatsApp number never sends one.
+        app.apply(Action::SendBroadcast, &ctx);
+        assert!(std::iter::from_fn(|| commands.try_recv().ok()).all(|command| !matches!(command, Command::XmppBroadcast { .. })));
+        app.account_mut().settings.xmpp = Some(crate::settings::XmppAccount::default());
+        app.account_mut().settings.attendant_enabled = true;
+        app.account_mut().settings.attendant_name = "Carlos".into();
+        app.apply(Action::SendBroadcast, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::XmppBroadcast { to, text, alert: false }
+                    if to == ["ana@localhost"] && text == "*Carlos:*\nReunião às 15h"
+            )),
+            "the ticked contacts get the signed text"
+        );
+        assert!(app.broadcast.text.is_empty());
     }
 
     #[test]

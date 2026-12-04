@@ -1056,6 +1056,13 @@ pub enum Command {
     SearchPeople { query: String },
     /// Reads a Teams account's teams, channels and activity again.
     TeamsPanels,
+    /// Sends one text to many Openfire/Spark contacts: each in their chat, or
+    /// as an alert when `alert`.
+    XmppBroadcast {
+        to: Vec<String>,
+        text: String,
+        alert: bool,
+    },
     /// What a Teams session reported; `generation` names the session.
     TeamsIncoming {
         generation: u64,

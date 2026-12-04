@@ -4314,3 +4314,32 @@ msgstr "Nenhuma atividade ainda. Menções, respostas e reações aparecem aqui.
 #: src/ui/contacts.rs
 msgid "Rooms"
 msgstr "Salas"
+
+#: src/ui/contacts.rs src/ui/broadcast.rs
+msgid "Send mass message"
+msgstr "Enviar mensagem em massa"
+
+#: src/ui/broadcast.rs
+msgid "Type the message to send to the selected people."
+msgstr "Digite a mensagem a ser enviada às pessoas selecionadas."
+
+#: src/ui/broadcast.rs
+msgid "Normal message"
+msgstr "Mensagem normal"
+
+#: src/ui/broadcast.rs
+msgid "Notify as an alert"
+msgstr "Notificar como alerta"
+
+#: src/ui/broadcast.rs
+msgid "Send to these people"
+msgstr "Enviar para estas pessoas"
+
+#: src/ui/broadcast.rs
+msgid "Hide offline users"
+msgstr "Ocultar usuários offline"
+
+#: src/app.rs
+#, rust-format
+msgid "Mass message sent to {count} contacts."
+msgstr "Mensagem em massa enviada para {count} contatos."

@@ -121,6 +121,17 @@ impl ChatKind {
     }
 }
 
+/// The Openfire/Spark mass message being written.
+#[derive(Clone, Debug, Default)]
+pub struct Broadcast {
+    pub text: String,
+    /// Shown as an alert (a headline message) rather than in the chat.
+    pub alert: bool,
+    pub hide_offline: bool,
+    /// The contacts it goes to.
+    pub to: std::collections::BTreeSet<String>,
+}
+
 /// What a Teams account's second rail tab shows in the list pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TeamsTab {
@@ -2525,6 +2536,8 @@ pub enum Dialog {
     Shortcuts,
     About,
     ConfirmUnlink,
+    /// Sends one message to many Openfire/Spark contacts, as Spark does.
+    XmppBroadcast,
     ConfirmRemoveAccount(AccountId),
     /// Confirms emptying one account's media cache.
     ConfirmClearMediaCache(AccountId),
@@ -3498,6 +3511,8 @@ pub enum Action {
     SearchPeople(String),
     /// Shows a Teams account's channels or its activity in the list pane.
     SetTeamsTab(TeamsTab),
+    /// Sends the mass message drafted in its dialog.
+    SendBroadcast,
     /// Signs the Openfire/Spark account on screen in with its form; `trust`
     /// pins the certificate the server just showed.
     XmppSignIn { trust: bool },

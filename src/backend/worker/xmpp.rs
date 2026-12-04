@@ -236,6 +236,19 @@ impl Worker {
                 }
                 return Some(Command::LoadChat { chat, before });
             }
+            Command::XmppBroadcast { to, text, alert } => {
+                for chat in to.into_iter().filter(|chat| !is_room(chat)) {
+                    if alert {
+                        // An alert pops up on the other side and is not kept in the chat.
+                        let Ok(jid) = BareJid::new(&chat) else { continue };
+                        let stanza = XmppMessage::new_with_type(MessageType::Headline, Some(Jid::from(jid)))
+                            .with_body(Lang::new(), text.clone());
+                        self.ask_xmpp(Out::Raw(stanza.into()));
+                    } else {
+                        self.xmpp_send_text(chat, text.clone());
+                    }
+                }
+            }
             Command::Composing { chat, composing } => {
                 if !is_room(&chat)
                     && let Ok(to) = BareJid::new(&chat)
