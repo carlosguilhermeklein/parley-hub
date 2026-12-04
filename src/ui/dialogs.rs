@@ -664,6 +664,8 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
     ui.ctx().data_mut(|data| {
         data.insert_temp(egui::Id::unique(("forward-layout", "footer")), footer_rect)
     });
+    let target_index = app.forward_target_account_index();
+    let targets = app.forward_targets_in(target_index);
     if app.forward_reviewing {
         theme::text(
             ui,
@@ -679,8 +681,13 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for id in &app.forward_recipients {
-                    if let Some(chat) = app.chat(id) {
-                        theme::text(ui, app.chat_title(chat), theme::regular(14.0), palette.text);
+                    if let Some(chat) = targets.iter().find(|chat| &chat.id == id) {
+                        theme::text(
+                            ui,
+                            app.chat_title_in(target_index, chat),
+                            theme::regular(14.0),
+                            palette.text,
+                        );
                     }
                 }
             });
@@ -695,7 +702,53 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
         let _ = list;
         return;
     }
+    if app.accounts.len() > 1 {
+        let pills: Vec<_> = app
+            .accounts
+            .iter()
+            .enumerate()
+            .map(|(idx, account)| {
+                let network = if account.is_teams() {
+                    "Teams"
+                } else if account.is_xmpp() {
+                    "Spark"
+                } else {
+                    "WhatsApp"
+                };
+                let who = account.display_label(app.locale);
+                let label = if who.is_empty() || who == network {
+                    network.to_owned()
+                } else {
+                    format!("{network} · {who}")
+                };
+                let pill_palette = if account.is_teams() {
+                    palette.with_accent(
+                        egui::Color32::from_rgb(0x62, 0x64, 0xa7),
+                        egui::Color32::from_rgb(0x7b, 0x7e, 0xc4),
+                    )
+                } else if account.is_xmpp() {
+                    palette.with_accent(
+                        egui::Color32::from_rgb(0xd9, 0x62, 0x0b),
+                        egui::Color32::from_rgb(0xe8, 0x7a, 0x2c),
+                    )
+                } else {
+                    palette
+                };
+                (idx == target_index, account.id.clone(), label, pill_palette)
+            })
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            for (chosen, id, label, pill_palette) in pills {
+                if theme::pill_button(ui, &pill_palette, &label, chosen).clicked() {
+                    app.actions.push(Action::SelectForwardAccount(id));
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
     let width = ui.available_width();
+    let before_search = app.forward_search.clone();
     let search = super::widgets::search_field(
         ui,
         &palette,
@@ -704,20 +757,35 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
         "Search chats",
         width,
     );
+    if app.forward_search != before_search
+        && app.accounts[target_index].is_teams()
+        && app.forward_search.trim().chars().count() >= 3
+    {
+        app.accounts[target_index]
+            .backend
+            .send(crate::backend::Command::SearchPeople {
+                query: app.forward_search.trim().to_owned(),
+            });
+    }
     if ui.memory(|memory| memory.focused().is_none()) {
         search.request_focus();
     }
     ui.add_space(4.0);
 
     let needle = crate::util::search_key(app.forward_search.trim());
-    let mut chats: Vec<_> = app
-        .chats
-        .iter()
-        .filter(|chat| forwardable(chat) && !app.blocklist.contains(&chat.id))
-        .filter(|chat| forward_matches(&app.chat_title(chat), chat.phone(), &needle))
-        .cloned()
+    let chats: Vec<_> = targets
+        .into_iter()
+        .filter(|chat| {
+            let title = app.chat_title_in(target_index, chat);
+            let email = app.accounts[target_index]
+                .contacts
+                .get(&chat.id)
+                .and_then(|contact| contact.push_name.as_deref());
+            forward_matches(&title, chat.phone(), &needle)
+                || email.is_some_and(|mail| crate::util::search_key(mail).contains(&needle))
+                || crate::util::search_key(&chat.id).contains(&needle)
+        })
         .collect();
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat.last_activity));
 
     let row_height = 52.0;
     let max_height = (footer_rect.top() - ui.cursor().top() - 8.0).max(1.0);
@@ -733,7 +801,7 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
         .show_rows(ui, row_height, chats.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for chat in &chats[range] {
-                let title = app.chat_title(chat);
+                let title = app.chat_title_in(target_index, chat);
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
                 theme::reveal_focus(&response);
@@ -769,7 +837,7 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
                         pos2(rect.left() + 23.0, rect.center().y),
                         egui::Vec2::splat(38.0),
                     );
-                    let picture = app.avatar(&chat.id);
+                    let picture = app.accounts[target_index].avatar(&chat.id);
                     super::widgets::paint_avatar(
                         ui,
                         &palette,

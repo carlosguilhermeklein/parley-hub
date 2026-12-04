@@ -184,6 +184,20 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     egui::CentralPanel::default()
         .frame(central_frame(app))
         .show(ui, |ui| {
+            if let Some(until) = app.attention_shake_until {
+                let now = std::time::Instant::now();
+                if now < until {
+                    let remaining = until.duration_since(now).as_secs_f32();
+                    let dx = (remaining * 75.0).sin() * 7.0 * (remaining / 0.45).min(1.0);
+                    ui.ctx().set_transform_layer(
+                        ui.layer_id(),
+                        egui::emath::TSTransform::from_translation(vec2(dx, 0.0)),
+                    );
+                    ui.ctx().request_repaint();
+                } else {
+                    app.attention_shake_until = None;
+                }
+            }
             // The top of every page drags the window, beneath its own
             // widgets: the empty pane, Settings, and the Calls tab's start.
             let top = ui.max_rect();

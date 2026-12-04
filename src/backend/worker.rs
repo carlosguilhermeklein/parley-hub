@@ -7486,7 +7486,8 @@ impl Worker {
             | Command::TeamsIncoming { .. }
             | Command::SearchPeople { .. }
             | Command::TeamsPanels
-            | Command::XmppBroadcast { .. } => {}
+            | Command::XmppBroadcast { .. }
+            | Command::XmppAttention { .. } => {}
             Command::FetchBlocklist => self.fetch_blocklist(),
             Command::SetBlocked { chat, blocked } => self.set_blocked(chat, blocked),
             Command::BlocklistFetched { generation, result } => {

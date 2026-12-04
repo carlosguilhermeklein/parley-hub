@@ -481,17 +481,19 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 } else {
                     0.0
                 };
+                let can_buzz = app.is_xmpp() && !chat.is_group() && chat.can_send();
+                let buzz_buttons = if can_buzz { 1.0 } else { 0.0 };
                 let extra = room.right + caption_gap(room.right);
-                let buttons = if narrow { 3.0 } else { 2.0 } + call_buttons;
+                let buttons = if narrow { 3.0 } else { 2.0 } + call_buttons + buzz_buttons;
                 // In a narrow pane, or on vibrant glass, which takes more room,
                 // Search and the call buttons go into More rather than push
                 // the name under them.
                 let folded = !header_fits(ui.available_width(), buttons, extra, palette.vibrant())
                     && !call_here;
-                let (buttons, call_buttons) = if folded {
-                    (buttons - call_buttons - 1.0, 0.0)
+                let (buttons, call_buttons, buzz_buttons) = if folded {
+                    (buttons - call_buttons - buzz_buttons - 1.0, 0.0, 0.0)
                 } else {
-                    (buttons, call_buttons)
+                    (buttons, call_buttons, buzz_buttons)
                 };
                 let right_controls = controls_width(buttons, palette.vibrant()) + extra;
                 // On a vibrant window the name and the buttons sit on glass
@@ -691,12 +693,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     let search_label = crate::i18n::gettext(app.locale, "Search messages");
                     let voice_call_label = crate::i18n::gettext(app.locale, "Voice call");
                     let video_call_label = crate::i18n::gettext(app.locale, "Video call");
+                    let attention_label = crate::i18n::gettext(app.locale, "Call attention");
                     let width = widgets::menu_width(
                         ui,
                         &[
                             search_label.as_ref(),
                             voice_call_label.as_ref(),
                             video_call_label.as_ref(),
+                            attention_label.as_ref(),
                             info_label.as_ref(),
                             select_messages_label.as_ref(),
                             pin_label.as_ref(),
@@ -749,6 +753,16 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     ) {
                                         app.actions.push(Action::StartVideoCall(chat.id.clone()));
                                     }
+                                }
+                                if can_buzz
+                                    && widgets::menu_item(
+                                        ui,
+                                        &palette,
+                                        Some(Icon::Bell),
+                                        attention_label.as_ref(),
+                                    )
+                                {
+                                    app.actions.push(Action::SendAttention(chat.id.clone()));
                                 }
                                 widgets::menu_separator(ui, &palette);
                             }
@@ -904,6 +918,28 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             if video.clicked() {
                                 app.actions.push(Action::StartVideoCall(chat.id.clone()));
                             }
+                        }
+                    }
+                    if buzz_buttons > 0.0 {
+                        let tip = crate::i18n::gettext(app.locale, "Call attention");
+                        if palette.vibrant() {
+                            ui.add_space(BUTTON_GAP);
+                        }
+                        let buzz_glass = ui.painter().add(egui::Shape::Noop);
+                        let buzz = theme::icon_button(
+                            ui,
+                            Icon::Bell,
+                            18.0,
+                            palette.secondary,
+                            palette.text,
+                            &tip,
+                        );
+                        if palette.vibrant() {
+                            ui.painter()
+                                .set(buzz_glass, glass_button(&palette, buzz.rect));
+                        }
+                        if buzz.clicked() {
+                            app.actions.push(Action::SendAttention(chat.id.clone()));
                         }
                     }
                     let searching = app.chat_search_open;
@@ -2382,6 +2418,12 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                             .push(Action::ShowDialog(Dialog::CreatePoll(chat.id.clone())));
                     }
                 }
+                if app.is_xmpp() && !chat.is_group() && chat.can_send() {
+                    let call_attention = crate::i18n::gettext(app.locale, "Call attention");
+                    if widgets::menu_item(ui, &app.palette, Some(Icon::Bell), &call_attention) {
+                        app.actions.push(Action::SendAttention(chat.id.clone()));
+                    }
+                }
             });
     }
     if draw_open != app.composer_tools_open {
@@ -2746,6 +2788,8 @@ struct View<'a> {
     /// The reaction picker was opened from the message's context menu.
     reaction_menu: bool,
     reaction_emoji: &'a [(String, u32)],
+    /// Whether this account's network takes reactions (Openfire/Spark does not).
+    reactions: bool,
     keyboard_navigation: &'a std::cell::Cell<bool>,
     /// Resolves a name with the message's stored name as fallback.
     names_or: &'a dyn Fn(&str, Option<&str>) -> String,
@@ -3213,6 +3257,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             .map(|(_, message)| message.as_str()),
         reaction_menu: app.reaction_beside_menu,
         reaction_emoji: &app.settings.reaction_emoji,
+        reactions: !app.is_xmpp(),
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
@@ -4919,11 +4964,11 @@ fn reaction_affordance(
 
     // Publish where the control actually landed, the same way the bubble rect is
     // published, so tests can act on the real rect instead of guessing it.
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(bubble.id.with("react-rect"), rect));
+    if view.reactions {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(bubble.id.with("react-rect"), rect));
+    }
 
-    // Acquire under the same layer as the bubble so the row strip keeps clicks.
-    let response = ui.interact(rect, bubble.id.with("react"), Sense::CLICK);
     // Reply sits one step further out, where the chat accepts messages.
     let can_reply = view.chat.can_send()
         && !matches!(
@@ -4936,14 +4981,20 @@ fn reaction_affordance(
     } else {
         step
     };
-    let reply_rect = rect.translate(vec2(outward, 0.0));
+    // Without reactions (Openfire/Spark) reply takes the reaction's place.
+    let first = if view.reactions { 1.0 } else { 0.0 };
+    let reply_rect = rect.translate(vec2(outward * first, 0.0));
     let reply_fits = can_reply && bounds.contains_rect(reply_rect);
     // Forward takes the next free slot outwards: past reply where the chat can
     // reply, and reply's own place where it cannot, so every message the
     // forward dialog accepts offers the control.
-    let forward_rect = rect.translate(vec2(outward * if reply_fits { 2.0 } else { 1.0 }, 0.0));
+    let forward_rect =
+        rect.translate(vec2(outward * (first + if reply_fits { 1.0 } else { 0.0 }), 0.0));
     let forward_fits =
         crate::app::can_select(&message.content) && bounds.contains_rect(forward_rect);
+    if !view.reactions && !reply_fits && !forward_fits {
+        return;
+    }
     let reach = if forward_fits {
         rect.union(forward_rect)
     } else if reply_fits {
@@ -4974,30 +5025,34 @@ fn reaction_affordance(
                 .data_mut(|data| data.remove::<String>(album_target));
         }
     }
-    if ui.is_rect_visible(rect) && uncovered && revealed {
-        floating_circle(ui, &view.palette, rect, response.hovered());
-        theme::paint_icon(
-            ui,
-            Icon::Smile,
-            rect.shrink(5.0),
-            15.0,
-            if response.hovered() {
-                view.palette.text
-            } else {
-                view.palette.secondary
-            },
-        );
-    }
-    if response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::i18n::gettext(view.locale, "React"))
-        .clicked()
-    {
-        actions.push(open_reaction_picker_action(
-            &view.chat.id,
-            &message.id,
-            false,
-        ));
+    if view.reactions {
+        // Acquire under the same layer as the bubble so the row strip keeps clicks.
+        let response = ui.interact(rect, bubble.id.with("react"), Sense::CLICK);
+        if ui.is_rect_visible(rect) && uncovered && revealed {
+            floating_circle(ui, &view.palette, rect, response.hovered());
+            theme::paint_icon(
+                ui,
+                Icon::Smile,
+                rect.shrink(5.0),
+                15.0,
+                if response.hovered() {
+                    view.palette.text
+                } else {
+                    view.palette.secondary
+                },
+            );
+        }
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::i18n::gettext(view.locale, "React"))
+            .clicked()
+        {
+            actions.push(open_reaction_picker_action(
+                &view.chat.id,
+                &message.id,
+                false,
+            ));
+        }
     }
     if reply_fits {
         let reply = ui.interact(reply_rect, bubble.id.with("reply"), Sense::CLICK);
@@ -7421,6 +7476,7 @@ pub(crate) fn list_menu(
         reaction: None,
         reaction_menu: false,
         reaction_emoji: &app.settings.reaction_emoji,
+        reactions: !app.is_xmpp(),
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
@@ -7577,6 +7633,8 @@ fn context_menu(
         return;
     }
     let mine = own_reaction(message);
+    // Openfire/Spark has no reactions: the menu starts at Reply.
+    if view.reactions {
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 34.0),
         Layout::left_to_right(Align::Center),
@@ -7659,6 +7717,7 @@ fn context_menu(
         },
     );
     widgets::menu_separator(ui, &palette);
+    }
     // The first item below the reactions, which a menu opened from the
     // keyboard focuses: Reply, or whichever comes first. A deleted message
     // has none of the rows down to Select: its first entry, or Delete for
@@ -13814,6 +13873,7 @@ END:VCARD"
             reaction: None,
             reaction_menu: false,
             reaction_emoji: &app.settings.reaction_emoji,
+            reactions: true,
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
             mention_names: &mention_names,

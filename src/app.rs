@@ -462,6 +462,16 @@ fn composer_link(text: &str) -> Option<String> {
     crate::safety::first_link(text).filter(|url| crate::safety::preview_url(url).is_some())
 }
 
+#[derive(Clone, Debug)]
+struct PendingCrossForward {
+    from_account: crate::model::AccountId,
+    from_chat: ChatId,
+    message_id: String,
+    content: Content,
+    to_account: crate::model::AccountId,
+    to_chats: Vec<ChatId>,
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -777,13 +787,23 @@ pub struct App {
     nav_history: History,
     /// Chat filter in the forwarding destination dialog.
     pub forward_search: String,
-    /// Recipients chosen in the forwarding dialog, all chats of the account
-    /// on screen, in the order they were picked.
+    /// Recipients chosen in the forwarding dialog, all chats of the chosen
+    /// destination account, in the order they were picked.
     pub forward_recipients: Vec<ChatId>,
+    /// Which linked account the forwarding dialog sends to (`None` = active).
+    pub forward_account: Option<crate::model::AccountId>,
     /// Whether the forwarding dialog shows its recipients for confirmation.
     pub forward_reviewing: bool,
     /// How many recipients the forwarding dialog's messages may have.
     pub forward_limit: usize,
+    /// Attachments being downloaded before forwarding to another account.
+    pending_cross_forwards: Vec<PendingCrossForward>,
+    /// Until when an incoming Spark buzz shakes the conversation pane.
+    pub attention_shake_until: Option<Instant>,
+    /// When we last sent a Spark buzz to `(account, chat)`.
+    attention_sent_at: HashMap<(crate::model::AccountId, ChatId), Instant>,
+    /// Whether an incoming Spark buzz needs a critical taskbar flash.
+    critical_attention: bool,
     /// The group name being typed in the group info dialog.
     pub group_name_edit: Option<String>,
     /// The group description being typed in the info panel.
@@ -1739,8 +1759,13 @@ impl App {
             nav_history: History::default(),
             forward_search: String::new(),
             forward_recipients: Vec::new(),
+            forward_account: None,
             forward_reviewing: false,
             forward_limit: crate::model::FORWARD_LIMIT,
+            pending_cross_forwards: Vec::new(),
+            attention_shake_until: None,
+            attention_sent_at: HashMap::new(),
+            critical_attention: false,
             group_name_edit: None,
             group_description_edit: None,
             new_contact_to_phone: true,
@@ -2023,6 +2048,7 @@ impl App {
         self.gif_pending = false;
         self.gif_error = None;
         self.forward_recipients.clear();
+        self.forward_account = None;
         self.forward_reviewing = false;
         // The locked folder and the picker show the previous account's chats
         // and stickers.
@@ -3188,6 +3214,134 @@ impl App {
         }
     }
 
+    /// The index of the account the Forward dialog is aimed at.
+    pub fn forward_target_account_index(&self) -> usize {
+        self.forward_account
+            .as_ref()
+            .and_then(|id| self.accounts.iter().position(|account| &account.id == id))
+            .unwrap_or(self.active)
+    }
+
+    /// Resolves `chat`'s title inside `account_index`.
+    pub fn chat_title_in(&self, account_index: usize, chat: &Chat) -> String {
+        if account_index == self.active {
+            return self.chat_title(chat);
+        }
+        let account = &self.accounts[account_index];
+        if chat.is_group() && !chat.name.trim().is_empty() {
+            return chat.name.clone();
+        }
+        if let Some(name) = account
+            .contacts
+            .get(&chat.id)
+            .and_then(Contact::display_name)
+            .filter(|name| !name.trim().is_empty())
+        {
+            return name.to_owned();
+        }
+        if !chat.name.trim().is_empty() {
+            return chat.name.clone();
+        }
+        if let Some(phone) = crate::model::phone_of(&chat.id) {
+            return format!("+{phone}");
+        }
+        chat.id.clone()
+    }
+
+    /// Writable chats and contacts `account_index` can receive a forward in.
+    pub fn forward_targets_in(&self, account_index: usize) -> Vec<Chat> {
+        let account = &self.accounts[account_index];
+        let mut seen = HashSet::new();
+        let mut targets: Vec<Chat> = account
+            .chats
+            .iter()
+            .filter(|chat| {
+                crate::ui::dialogs::forwardable(chat) && !account.blocklist.contains(&chat.id)
+            })
+            .cloned()
+            .inspect(|chat| {
+                seen.insert(chat.id.clone());
+            })
+            .collect();
+        if account.is_xmpp() {
+            let mut extra: Vec<Chat> = account
+                .contacts
+                .values()
+                .filter(|contact| {
+                    account.me.as_deref() != Some(contact.id.as_str())
+                        && !seen.contains(&contact.id)
+                })
+                .map(|contact| {
+                    let name = contact.display_name().unwrap_or(&contact.id).to_owned();
+                    Chat::new(contact.id.clone(), name)
+                })
+                .collect();
+            extra.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            targets.extend(extra);
+        } else if account.is_teams() {
+            let mut extra: Vec<Chat> = Vec::new();
+            for contact in account.contacts.values() {
+                if (contact.id.starts_with("19:") || contact.id.starts_with("48:"))
+                    && seen.insert(contact.id.clone())
+                {
+                    let name = contact.display_name().unwrap_or(&contact.id).to_owned();
+                    extra.push(Chat::new(contact.id.clone(), name));
+                }
+            }
+            for (team, channels) in &account.teams_channels {
+                for (id, channel) in channels {
+                    if seen.insert(id.clone()) {
+                        extra.push(Chat::new(id.clone(), format!("{team} / {channel}")));
+                    }
+                }
+            }
+            extra.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            targets.extend(extra);
+        }
+        targets.sort_by_key(|chat| std::cmp::Reverse(chat.last_activity));
+        targets
+    }
+
+    fn source_message_for_forward(&self, chat: &str, id: &str) -> Option<Message> {
+        self.conversations
+            .get(chat)
+            .and_then(|conversation| conversation.message(id))
+            .cloned()
+            .or_else(|| {
+                self.starred
+                    .iter()
+                    .find(|entry| entry.message.chat == chat && entry.message.id == id)
+                    .map(|entry| entry.message.clone())
+            })
+    }
+
+    fn dispatch_file_to_account(
+        &self,
+        to_index: usize,
+        content: &Content,
+        source_path: &std::path::Path,
+        to_chats: &[ChatId],
+    ) {
+        let dest_cache = self.accounts[to_index].dirs.media_cache_dir();
+        let name = crate::backend::worker::xmpp::forwarded_file_name(content, source_path);
+        let caption = crate::backend::worker::xmpp::forwarded_caption(content);
+        let documents = matches!(content, Content::Document { .. });
+        for to_chat in to_chats {
+            let path =
+                crate::backend::worker::xmpp::stage_forwarded_file(&dest_cache, source_path, &name)
+                    .unwrap_or_else(|_| source_path.to_path_buf());
+            self.accounts[to_index].backend.send(Command::SendFiles {
+                chat: to_chat.clone(),
+                paths: vec![path],
+                documents,
+                view_once: false,
+                caption: caption.clone(),
+                mentions: Vec::new(),
+                quoting: None,
+            });
+        }
+    }
+
     /// Our own chat's title, "Name (You)" as on the phone, so searching for
     /// our own name finds it.
     pub fn self_title(&self) -> String {
@@ -4221,6 +4375,7 @@ impl App {
                 // The answer for the dialog on screen, not one asked earlier
                 // or by an account that is not on screen.
                 if live
+                    && self.forward_target_account_index() == self.active
                     && self.dialog
                         == Some(Dialog::Forward {
                             chat: from_chat,
@@ -5106,6 +5261,40 @@ impl App {
             Event::AccountRemoved => {}
             Event::XmppCertificate { sha256 } => self.xmpp_certificate = Some(sha256),
             Event::XmppGroups(groups) => self.xmpp_groups = groups.into_iter().collect(),
+            Event::Attention { chat } => {
+                let name = self.display_name(&chat);
+                let text = crate::i18n::gettext(self.locale, "{name} called your attention.")
+                    .replace("{name}", &name);
+                if live || !self.window_hidden {
+                    self.attention_shake_until =
+                        Some(Instant::now() + std::time::Duration::from_millis(450));
+                    self.toast(text.clone());
+                }
+                self.critical_attention = true;
+                if self.account().settings.notifications && !self.power.conditions().display_off {
+                    let picture = self.avatar(&chat).or_else(|| self.cached_avatar(&chat));
+                    let waker = self.waker.clone();
+                    let title = if self.has_several_accounts() {
+                        format!("{} · {}", name, self.account().display_label(self.locale))
+                    } else {
+                        name
+                    };
+                    self.notifications.show(
+                        title,
+                        text,
+                        picture,
+                        crate::settings::NotificationSound::Alert,
+                        crate::notify::NotificationTarget {
+                            account: self.account().id.clone(),
+                            chat,
+                            message: None,
+                        },
+                        std::sync::Arc::clone(&self.notification_opens),
+                        move || waker.wake(),
+                        false,
+                    );
+                }
+            }
             Event::TeamsChannels(teams) => self.teams_channels = teams,
             Event::TeamsActivity(items) => self.teams_activity = items,
             Event::ArchiveFailed { archived, failure } => {
@@ -6040,6 +6229,53 @@ impl App {
             progress.remove(id);
             if progress.is_empty() {
                 self.download_progress.remove(chat);
+            }
+        }
+        if card.is_none() {
+            if let Ok(path) = &result {
+                for entry in &mut self.starred {
+                    if entry.message.chat == chat
+                        && entry.message.id == id
+                        && let Some(media) = entry.message.content.media_mut()
+                    {
+                        media.path = Some(path.clone());
+                        media.state = MediaState::Idle;
+                    }
+                }
+            }
+            let origin = self.account().id.clone();
+            let mut waiting = Vec::new();
+            let mut ready = Vec::new();
+            for item in std::mem::take(&mut self.pending_cross_forwards) {
+                if item.from_account == origin && item.from_chat == chat && item.message_id == id {
+                    ready.push(item);
+                } else {
+                    waiting.push(item);
+                }
+            }
+            self.pending_cross_forwards = waiting;
+            if !ready.is_empty() {
+                match &result {
+                    Ok(path) => {
+                        for item in ready {
+                            if let Some(to_index) = self
+                                .accounts
+                                .iter()
+                                .position(|account| account.id == item.to_account)
+                            {
+                                self.dispatch_file_to_account(
+                                    to_index,
+                                    &item.content,
+                                    path,
+                                    &item.to_chats,
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.toast_error(download_notice(error.clone()));
+                    }
+                }
             }
         }
         // The info panel's listing keeps its own copy of the message, so a
@@ -8325,11 +8561,37 @@ impl App {
                     starred,
                 });
             }
+            Action::SelectForwardAccount(account_id) => {
+                if let Some(Dialog::Forward { chat, messages }) = self.dialog.clone()
+                    && let Some(target_index) = self
+                        .accounts
+                        .iter()
+                        .position(|account| account.id == account_id)
+                {
+                    let next = (target_index != self.active).then_some(account_id);
+                    if self.forward_account != next {
+                        self.forward_account = next;
+                        self.forward_recipients.clear();
+                        self.forward_reviewing = false;
+                        self.forward_limit = crate::model::FORWARD_LIMIT;
+                        if target_index == self.active {
+                            self.backend.send(Command::ForwardLimit {
+                                from_chat: chat,
+                                messages,
+                            });
+                        }
+                    }
+                }
+            }
             Action::ToggleForwardRecipient(id) => {
+                let target_index = self.forward_target_account_index();
+                let writable = self
+                    .forward_targets_in(target_index)
+                    .iter()
+                    .any(|chat| chat.id == id);
                 if !matches!(self.dialog, Some(Dialog::Forward { .. }))
                     || self.forward_reviewing
-                    || self.blocklist.contains(&id)
-                    || !self.chat(&id).is_some_and(Chat::can_send)
+                    || !writable
                 {
                     return;
                 }
@@ -8368,18 +8630,17 @@ impl App {
                 {
                     return;
                 }
+                let target_index = self.forward_target_account_index();
+                let targets = self.forward_targets_in(target_index);
                 // Recheck the complete selection before dispatch. A destination may
                 // have become locked or read-only while the review was open.
-                let writable: std::collections::HashSet<_> = self
-                    .chats
-                    .iter()
-                    .filter(|chat| {
-                        crate::ui::dialogs::forwardable(chat) && !self.blocklist.contains(&chat.id)
-                    })
-                    .map(|chat| chat.id.clone())
+                let writable: HashMap<String, String> = targets
+                    .into_iter()
+                    .map(|target| (target.id.clone(), target.name))
                     .collect();
                 let count = self.forward_recipients.len();
-                self.forward_recipients.retain(|id| writable.contains(id));
+                self.forward_recipients
+                    .retain(|id| writable.contains_key(id));
                 if self.forward_recipients.len() != count {
                     self.forward_reviewing = false;
                     self.toast_error(
@@ -8389,13 +8650,164 @@ impl App {
                     return;
                 }
                 let to_chats = std::mem::take(&mut self.forward_recipients);
-                self.backend.send(Command::Forward {
-                    from_chat: chat,
-                    messages,
-                    to_chats,
-                });
-                self.follow_sent_chat();
+                for to_chat in &to_chats {
+                    if !self.accounts[target_index]
+                        .chats
+                        .iter()
+                        .any(|known| &known.id == to_chat)
+                        && let Some(name) = writable.get(to_chat)
+                    {
+                        self.accounts[target_index]
+                            .backend
+                            .send(Command::EnsureChat {
+                                chat: to_chat.clone(),
+                                name: name.clone(),
+                            });
+                    }
+                }
+                if target_index == self.active {
+                    // On Teams an attachment that has not been downloaded yet
+                    // fetches its file first, then sends.
+                    let mut remaining = Vec::new();
+                    let mut downloading = false;
+                    if self.is_teams() {
+                        let account_id = self.account().id.clone();
+                        for msg_id in messages {
+                            if let Some(row) = self.source_message_for_forward(&chat, &msg_id)
+                                && row.content.media().is_some()
+                                && row
+                                    .content
+                                    .media()
+                                    .and_then(|media| media.path.as_deref())
+                                    .is_none_or(|path| !path.exists())
+                            {
+                                downloading = true;
+                                self.pending_cross_forwards.push(PendingCrossForward {
+                                    from_account: account_id.clone(),
+                                    from_chat: chat.clone(),
+                                    message_id: msg_id.clone(),
+                                    content: row.content,
+                                    to_account: account_id.clone(),
+                                    to_chats: to_chats.clone(),
+                                });
+                                self.backend.send(Command::Download {
+                                    manual: true,
+                                    card: None,
+                                    chat: chat.clone(),
+                                    message: msg_id,
+                                });
+                            } else {
+                                remaining.push(msg_id);
+                            }
+                        }
+                    } else {
+                        remaining = messages;
+                    }
+                    if !remaining.is_empty() {
+                        self.backend.send(Command::Forward {
+                            from_chat: chat,
+                            messages: remaining,
+                            to_chats,
+                        });
+                    }
+                    if downloading {
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Downloading attachment to forward…")
+                                .into_owned(),
+                        );
+                    }
+                    self.follow_sent_chat();
+                } else {
+                    let from_account = self.account().id.clone();
+                    let to_account = self.accounts[target_index].id.clone();
+                    let to_label = self.accounts[target_index].display_label(self.locale);
+                    let to_whatsapp = self.accounts[target_index].is_whatsapp();
+                    let mut downloading = false;
+                    for msg_id in &messages {
+                        let Some(row) = self.source_message_for_forward(&chat, msg_id) else {
+                            continue;
+                        };
+                        if row.content.media().is_some() {
+                            if let Some(source_path) = row
+                                .content
+                                .media()
+                                .and_then(|media| media.path.as_deref())
+                                .filter(|path| path.exists())
+                            {
+                                self.dispatch_file_to_account(
+                                    target_index,
+                                    &row.content,
+                                    source_path,
+                                    &to_chats,
+                                );
+                            } else {
+                                downloading = true;
+                                self.pending_cross_forwards.push(PendingCrossForward {
+                                    from_account: from_account.clone(),
+                                    from_chat: chat.clone(),
+                                    message_id: msg_id.clone(),
+                                    content: row.content,
+                                    to_account: to_account.clone(),
+                                    to_chats: to_chats.clone(),
+                                });
+                                self.backend.send(Command::Download {
+                                    manual: true,
+                                    card: None,
+                                    chat: chat.clone(),
+                                    message: msg_id.clone(),
+                                });
+                            }
+                        } else if to_whatsapp
+                            && let Content::Location {
+                                latitude,
+                                longitude,
+                                ..
+                            } = row.content
+                        {
+                            for to_chat in &to_chats {
+                                self.accounts[target_index]
+                                    .backend
+                                    .send(Command::SendLocation {
+                                        chat: to_chat.clone(),
+                                        latitude,
+                                        longitude,
+                                        quoting: None,
+                                    });
+                            }
+                        } else if let Some(raw_text) =
+                            crate::backend::worker::xmpp::forwarded_text(&row)
+                        {
+                            let mentions: Vec<crate::markup::Mention> = row
+                                .mentions
+                                .iter()
+                                .map(|mention| crate::markup::Mention {
+                                    user: mention.user.clone(),
+                                    name: self.mention_name(&mention.id),
+                                })
+                                .collect();
+                            let text = crate::markup::name_mentions(&raw_text, &mentions);
+                            for to_chat in &to_chats {
+                                self.accounts[target_index].backend.send(Command::SendText {
+                                    chat: to_chat.clone(),
+                                    text: text.clone(),
+                                    quoting: None,
+                                    mentions: Vec::new(),
+                                    preview: None,
+                                });
+                            }
+                        }
+                    }
+                    let note = if downloading {
+                        crate::i18n::gettext(self.locale, "Downloading attachment to forward…")
+                            .into_owned()
+                    } else {
+                        crate::i18n::gettext(self.locale, "Forwarded to {account}.")
+                            .replace("{account}", &to_label)
+                    };
+                    self.toast(note);
+                }
                 self.dialog = None;
+                self.forward_account = None;
                 self.forward_search.clear();
                 self.forward_reviewing = false;
                 self.selection = None;
@@ -8878,6 +9290,8 @@ impl App {
                     self.refocus_composer(ctx);
                 }
             }
+            // Openfire/Spark has no reactions: nothing opens the picker for one.
+            Action::OpenReactionPicker { .. } if self.is_xmpp() => {}
             Action::OpenReactionPicker {
                 chat,
                 message,
@@ -9137,6 +9551,7 @@ impl App {
                     });
                 }
             }
+            Action::React { .. } if self.is_xmpp() => {}
             Action::React {
                 chat,
                 message,
@@ -9282,6 +9697,7 @@ impl App {
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_recipients.clear();
+                    self.forward_account = None;
                     self.forward_reviewing = false;
                     // Until the worker has read the messages' forwarding
                     // scores; it refuses a batch over the real limit anyway.
@@ -9328,6 +9744,7 @@ impl App {
                 self.invite = None;
                 self.forward_search.clear();
                 self.forward_recipients.clear();
+                self.forward_account = None;
                 self.forward_reviewing = false;
                 self.contact_edit = None;
                 self.group_name_edit = None;
@@ -10247,6 +10664,33 @@ impl App {
                     );
                 }
             }
+            Action::SendAttention(chat) => {
+                if self.is_xmpp() {
+                    let key = (self.account().id.clone(), chat.clone());
+                    let now = Instant::now();
+                    if self
+                        .attention_sent_at
+                        .get(&key)
+                        .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(5))
+                    {
+                        self.toast(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Wait a moment before calling attention again.",
+                            )
+                            .into_owned(),
+                        );
+                    } else {
+                        self.attention_sent_at.insert(key, now);
+                        let name = self.display_name(&chat);
+                        self.backend.send(Command::XmppAttention { chat });
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "You called {name}'s attention.")
+                                .replace("{name}", &name),
+                        );
+                    }
+                }
+            }
             Action::SetTeamsTab(tab) => {
                 self.teams_tab = tab;
                 self.backend.send(Command::TeamsPanels);
@@ -10752,7 +11196,19 @@ impl App {
     /// ready" notice instead (#466), and Hyprland focuses the window when
     /// `misc:focus_on_activate` is on (#530).
     fn request_attention_on(&mut self, ctx: &egui::Context, skip: bool) {
-        if std::mem::take(&mut self.wants_attention)
+        let critical = std::mem::take(&mut self.critical_attention);
+        let wants = std::mem::take(&mut self.wants_attention);
+        if critical
+            && !self.window_hidden
+            && !self.window_focused
+            && ctx.input(|input| input.viewport().focused) != Some(true)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Critical,
+            ));
+            return;
+        }
+        if wants
             && cfg!(target_os = "linux")
             && !skip
             && !self.window_hidden
@@ -21938,6 +22394,153 @@ mod tests {
             "the ticked contacts get the signed text"
         );
         assert!(app.broadcast.text.is_empty());
+    }
+
+    #[test]
+    fn spark_ignores_reactions_and_sends_attention_with_cooldown() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.account_mut().settings.xmpp = Some(crate::settings::XmppAccount::default());
+        app.apply(
+            Action::OpenReactionPicker {
+                chat: "ana@localhost".into(),
+                message: "m1".into(),
+                beside_menu: false,
+                from_list: false,
+            },
+            &ctx,
+        );
+        assert!(app.reaction_target.is_none());
+        app.apply(
+            Action::React {
+                chat: "ana@localhost".into(),
+                message: "m1".into(),
+                emoji: "👍".into(),
+            },
+            &ctx,
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|command| !matches!(command, Command::React { .. }))
+        );
+
+        app.apply(Action::SendAttention("ana@localhost".into()), &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::XmppAttention { chat } if chat == "ana@localhost"
+            ))
+        );
+        // A second click right away waits out the cooldown.
+        app.apply(Action::SendAttention("ana@localhost".into()), &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|command| !matches!(command, Command::XmppAttention { .. }))
+        );
+    }
+
+    #[test]
+    fn a_file_is_forwarded_from_whatsapp_to_a_spark_contact() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dirs = AppDirs::under(dir.path());
+        let mut app = App::headless(app_dirs.clone(), Settings::default()).0;
+        let (wa_backend, mut wa_commands) = Backend::recording();
+        app.backend = wa_backend;
+
+        let second_id = AccountId::parse("2").unwrap();
+        let mut spark = Account::detached(
+            &app_dirs,
+            second_id.clone(),
+            crate::settings::AccountSettings {
+                xmpp: Some(crate::settings::XmppAccount::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0;
+        let (spark_backend, mut spark_commands) = Backend::recording();
+        spark.backend = spark_backend;
+        spark.contacts.insert(
+            "maria@openfire".into(),
+            Contact {
+                id: "maria@openfire".into(),
+                full_name: Some("Maria Silva".into()),
+                first_name: None,
+                push_name: None,
+            },
+        );
+        app.accounts.push(spark);
+
+        let source_file = dir.path().join("3EB099-orcamento.pdf");
+        std::fs::write(&source_file, b"%PDF-1.4 sample").unwrap();
+        let wa_chat = "5511999999999@s.whatsapp.net";
+        app.chats.push(Chat::new(wa_chat.into(), "Cliente".into()));
+        let mut doc = message(wa_chat, "doc-1", 100);
+        doc.content = Content::Document {
+            media: crate::model::Media {
+                mime: "application/pdf".into(),
+                size: 15,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(source_file),
+                state: MediaState::Idle,
+            },
+            file_name: "Orcamento_2026.pdf".into(),
+            caption: Some("Segue o orçamento".into()),
+            pages: None,
+        };
+        app.conversations
+            .entry(wa_chat.into())
+            .or_default()
+            .merge(vec![doc], false);
+
+        let ctx = egui::Context::default();
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: wa_chat.into(),
+                messages: vec!["doc-1".into()],
+            }),
+            &ctx,
+        );
+        app.apply(Action::SelectForwardAccount(second_id.clone()), &ctx);
+        app.apply(
+            Action::ToggleForwardRecipient("maria@openfire".into()),
+            &ctx,
+        );
+        app.apply(Action::ConfirmForward, &ctx);
+
+        // Nothing goes out on WhatsApp; Spark receives EnsureChat + SendFiles
+        // with its own staged copy named Orcamento_2026.pdf.
+        assert!(
+            std::iter::from_fn(|| wa_commands.try_recv().ok())
+                .all(|command| !matches!(command, Command::Forward { .. }))
+        );
+        let sent: Vec<Command> = std::iter::from_fn(|| spark_commands.try_recv().ok()).collect();
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            Command::EnsureChat { chat, name }
+                if chat == "maria@openfire" && name == "Maria Silva"
+        )));
+        let file_cmd = sent.iter().find_map(|command| match command {
+            Command::SendFiles {
+                chat,
+                paths,
+                caption,
+                ..
+            } => Some((chat, paths, caption)),
+            _ => None,
+        });
+        let (chat, paths, caption) = file_cmd.expect("Spark receives the file");
+        assert_eq!(chat, "maria@openfire");
+        assert_eq!(caption.as_deref(), Some("Segue o orçamento"));
+        assert_eq!(
+            paths[0].file_name().and_then(|n| n.to_str()),
+            Some("Orcamento_2026.pdf")
+        );
+        assert!(paths[0].starts_with(app_dirs.account(&second_id).media_cache_dir()));
     }
 
     #[test]

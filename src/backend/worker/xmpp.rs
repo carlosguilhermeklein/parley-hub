@@ -44,6 +44,10 @@ use crate::settings::XmppAccount;
 
 /// The archive meta key of the roster's groups, as `[(jid, [group])]` JSON.
 const GROUPS_META: &str = "xmpp_groups";
+const NS_ATTENTION: &str = "urn:xmpp:attention:0";
+const NS_SPARK_BUZZ: &str = "http://www.jivesoftware.com/spark";
+const NS_REPLY: &str = "urn:xmpp:reply:0";
+const NS_FALLBACK: &str = "urn:xmpp:fallback:0";
 /// How long signing in may take before it counts as unreachable.
 const SIGN_IN_PATIENCE: Duration = Duration::from_secs(20);
 /// How long a message may wait for the connection before it counts as failed.
@@ -111,7 +115,11 @@ pub enum Incoming {
         file: Option<String>,
         /// In a room: the member's full address and nickname, and whether it is us.
         member: Option<(String, String, bool)>,
+        /// A message this one replies to (XEP-0461).
+        reply: Option<ReplyMeta>,
     },
+    /// The other side called our attention (XEP-0224 / Spark buzz).
+    Attention { chat: ChatId },
     Presence { id: String, online: bool },
     /// The other side got our message (XEP-0184).
     Delivered { chat: ChatId, id: String },
@@ -126,6 +134,13 @@ pub enum Incoming {
     Offline(String),
     /// The server's HTTP File Upload service, if it has one.
     UploadService(Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyMeta {
+    pub id: String,
+    pub to: Option<String>,
+    pub fallback: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -229,7 +244,12 @@ impl Worker {
                     self.xmpp_incoming(*incoming);
                 }
             }
-            Command::SendText { chat, text, .. } => self.xmpp_send_text(chat, text),
+            Command::SendText {
+                chat,
+                text,
+                quoting,
+                ..
+            } => self.xmpp_send_text(chat, text, quoting, false),
             Command::LoadChat { chat, before } => {
                 if is_room(&chat) {
                     self.ask_xmpp(Out::Join { room: chat.clone() });
@@ -245,10 +265,45 @@ impl Worker {
                             .with_body(Lang::new(), text.clone());
                         self.ask_xmpp(Out::Raw(stanza.into()));
                     } else {
-                        self.xmpp_send_text(chat, text.clone());
+                        self.xmpp_send_text(chat, text.clone(), None, false);
                     }
                 }
             }
+            Command::XmppAttention { chat } => {
+                if !is_room(&chat) {
+                    let sent = BareJid::new(&chat).ok().is_some_and(|jid| {
+                        let mut stanza =
+                            XmppMessage::new_with_type(MessageType::Headline, Some(Jid::from(jid)));
+                        stanza.id = Some(Id(new_id()));
+                        stanza
+                            .payloads
+                            .push(Element::builder("attention", NS_ATTENTION).build());
+                        stanza
+                            .payloads
+                            .push(Element::builder("buzz", NS_SPARK_BUZZ).build());
+                        self.ask_xmpp(Out::Raw(stanza.into()))
+                    });
+                    if !sent {
+                        self.emit(Event::Error(
+                            "Could not send: this account is offline.".to_owned(),
+                        ));
+                    }
+                }
+            }
+            Command::React { .. } => {}
+            Command::ForwardLimit {
+                from_chat,
+                messages,
+            } => self.emit(Event::ForwardLimit {
+                from_chat,
+                messages,
+                limit: crate::model::FORWARD_LIMIT,
+            }),
+            Command::Forward {
+                from_chat,
+                messages,
+                to_chats,
+            } => self.xmpp_forward(from_chat, messages, to_chats),
             Command::Composing { chat, composing } => {
                 if !is_room(&chat)
                     && let Ok(to) = BareJid::new(&chat)
@@ -266,14 +321,16 @@ impl Worker {
                 chat,
                 paths,
                 caption,
+                quoting,
                 ..
-            } => self.xmpp_send_files(chat, paths, caption),
+            } => self.xmpp_send_files(chat, paths, caption, quoting, false),
             Command::SendImage {
                 chat,
                 width,
                 height,
                 rgba,
                 caption,
+                quoting,
                 ..
             } => {
                 // A pasted picture goes up as a PNG file.
@@ -287,7 +344,7 @@ impl Worker {
                             .map_err(|error| error.to_string())
                     });
                 match saved {
-                    Ok(()) => self.xmpp_send_files(chat, vec![path], caption),
+                    Ok(()) => self.xmpp_send_files(chat, vec![path], caption, quoting, false),
                     Err(error) => self.emit(Event::Error(format!("Not sent: {error}"))),
                 }
             }
@@ -408,6 +465,7 @@ impl Worker {
                 timestamp,
                 file,
                 member,
+                reply,
             } => {
                 let content = match file {
                     Some(url) => {
@@ -425,6 +483,7 @@ impl Worker {
                     Some((address, nick, false)) => (address, Some(nick), false),
                     None => (chat.clone(), None, false),
                 };
+                let quoted = reply.and_then(|reply| self.xmpp_incoming_quote(&chat, reply));
                 let message = Message {
                     id,
                     chat: chat.clone(),
@@ -437,7 +496,7 @@ impl Worker {
                     status: if from_me { Delivery::Sent } else { Delivery::None },
                     delivered_at: None,
                     read_at: None,
-                    quoted: None,
+                    quoted,
                     reactions: Vec::new(),
                     edited: false,
                     mentions: Vec::new(),
@@ -445,6 +504,11 @@ impl Worker {
                     thumbnail: None,
                 };
                 self.store_message(message, None, None);
+            }
+            Incoming::Attention { chat } => {
+                let _ = self.archive.ensure_chat(&chat, "");
+                self.emit_chat(&chat);
+                self.emit(Event::Attention { chat });
             }
             Incoming::UploadService(service) => {
                 if let Some(state) = self.xmpp.as_mut() {
@@ -492,11 +556,22 @@ impl Worker {
         }
     }
 
-    fn xmpp_send_text(&mut self, chat: ChatId, text: String) {
+    fn xmpp_send_text(
+        &mut self,
+        chat: ChatId,
+        text: String,
+        quoting: Option<crate::model::ReplyTarget>,
+        forwarded: bool,
+    ) {
         let out = self.xmpp.as_ref().and_then(|state| state.out.clone());
         let (Some(out), Ok(to)) = (out, BareJid::new(&chat)) else {
-            self.refuse(chat, None, Unsent::Text(text), Refusal::Offline);
+            self.refuse(chat, quoting, Unsent::Text(text), Refusal::Offline);
             return;
+        };
+        let quote = self.xmpp_outgoing_quote(&chat, quoting.as_ref());
+        let (wire_body, reply_elements, quoted) = match quote {
+            Some((quoted, fallback, elements)) => (format!("{fallback}{text}"), elements, Some(quoted)),
+            None => (text.clone(), Vec::new(), None),
         };
         let id = new_id();
         let room = is_room(&chat);
@@ -505,13 +580,14 @@ impl Worker {
         }
         let mut stanza = if room {
             XmppMessage::new_with_type(MessageType::Groupchat, Some(Jid::from(to)))
-                .with_body(Lang::new(), text.clone())
+                .with_body(Lang::new(), wire_body)
         } else {
             // Asks for a delivery receipt, which marks the message delivered.
             XmppMessage::chat(Some(Jid::from(to)))
-                .with_body(Lang::new(), text.clone())
+                .with_body(Lang::new(), wire_body)
                 .with_payload(ReceiptRequest)
         };
+        stanza.payloads.extend(reply_elements);
         stanza.id = Some(Id(id.clone()));
         let row = Message {
             id: id.clone(),
@@ -525,11 +601,11 @@ impl Worker {
             status: Delivery::Pending,
             delivered_at: None,
             read_at: None,
-            quoted: None,
+            quoted,
             reactions: Vec::new(),
             edited: false,
             mentions: Vec::new(),
-            forwarded: false,
+            forwarded,
             thumbnail: None,
         };
         self.store_message(row, None, None);
@@ -538,6 +614,203 @@ impl Worker {
         let _ = out.send(Out::Send {
             stanza: stanza.into(),
             chat,
+            id,
+        });
+    }
+
+    fn xmpp_outgoing_quote(
+        &self,
+        chat: &str,
+        quoting: Option<&crate::model::ReplyTarget>,
+    ) -> Option<(Quoted, String, Vec<Element>)> {
+        let target = quoting?;
+        let source = target.source_chat(chat);
+        let row = self.archive.message(source, &target.id).ok()??;
+        if matches!(row.content, Content::Revoked) {
+            return None;
+        }
+        let summary = row.content.summary();
+        let wire_author = if row.from_me {
+            self.me_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| self.me())
+        } else {
+            row.sender_name
+                .clone()
+                .or_else(|| self.name_for(&row.sender))
+                .unwrap_or_else(|| row.sender.clone())
+        };
+        let one_line = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        let fallback = format!("> {wire_author}: {one_line}\n");
+        let end = fallback.chars().count();
+        let elements = reply_elements(&row.id, &row.sender, end);
+        let shown = Quoted {
+            labelled: Some(row.content.labelled()),
+            chat: (source != chat).then(|| source.to_owned()),
+            mentions: row.mentions.clone(),
+            id: row.id,
+            sender_name: if row.from_me {
+                Some("You".to_owned())
+            } else {
+                row.sender_name
+                    .clone()
+                    .or_else(|| self.name_for(&row.sender))
+            },
+            sender: row.sender,
+            summary,
+        };
+        Some((shown, fallback, elements))
+    }
+
+    fn xmpp_incoming_quote(&self, chat: &str, reply: ReplyMeta) -> Option<Quoted> {
+        if let Some(target) = self.archive.message(chat, &reply.id).ok().flatten() {
+            return Some(Quoted {
+                labelled: Some(target.content.labelled()),
+                chat: None,
+                mentions: target.mentions,
+                id: target.id,
+                sender_name: if target.from_me {
+                    Some("You".to_owned())
+                } else {
+                    target
+                        .sender_name
+                        .or_else(|| self.name_for(&target.sender))
+                },
+                sender: target.sender,
+                summary: target.content.summary(),
+            });
+        }
+        let summary = reply.fallback.filter(|text| !text.trim().is_empty())?;
+        let sender = reply
+            .to
+            .filter(|to| !to.trim().is_empty())
+            .unwrap_or_else(|| chat.to_owned());
+        let from_me = sender == self.me()
+            || sender
+                .split('/')
+                .next()
+                .is_some_and(|bare| bare == self.me());
+        Some(Quoted {
+            labelled: Some(false),
+            chat: None,
+            mentions: Vec::new(),
+            id: reply.id,
+            sender_name: if from_me {
+                Some("You".to_owned())
+            } else {
+                self.name_for(&sender)
+            },
+            sender,
+            summary,
+        })
+    }
+
+    fn xmpp_forward(&mut self, from_chat: ChatId, messages: Vec<String>, to_chats: Vec<ChatId>) {
+        if to_chats.len() > crate::model::FORWARD_LIMIT {
+            self.emit(Event::Error(format!(
+                "Messages can be forwarded to up to {} chats at once",
+                crate::model::FORWARD_LIMIT
+            )));
+            return;
+        }
+        let cache = self.dirs.media_cache_dir();
+        for to_chat in to_chats {
+            for message_id in &messages {
+                let Some(row) = self.archive.message(&from_chat, message_id).ok().flatten() else {
+                    continue;
+                };
+                let forwarded = !row.from_me;
+                if let Some(source) = row
+                    .content
+                    .media()
+                    .and_then(|media| media.path.as_deref())
+                    .filter(|path| path.exists())
+                {
+                    let name = forwarded_file_name(&row.content, source);
+                    let path = stage_forwarded_file(&cache, source, &name)
+                        .unwrap_or_else(|_| source.to_path_buf());
+                    let caption = forwarded_caption(&row.content);
+                    self.xmpp_send_files(to_chat.clone(), vec![path], caption, None, forwarded);
+                } else if let Some(url) = self
+                    .archive
+                    .meta(&file_key(&from_chat, message_id))
+                    .ok()
+                    .flatten()
+                {
+                    let caption = forwarded_caption(&row.content);
+                    self.xmpp_forward_oob(&to_chat, &url, caption, forwarded);
+                } else if let Some(text) = forwarded_text(&row) {
+                    self.xmpp_send_text(to_chat.clone(), text, None, forwarded);
+                }
+            }
+        }
+    }
+
+    fn xmpp_forward_oob(
+        &mut self,
+        chat: &str,
+        url: &str,
+        caption: Option<String>,
+        forwarded: bool,
+    ) {
+        let out = self.xmpp.as_ref().and_then(|state| state.out.clone());
+        let (Some(out), Ok(to)) = (out, BareJid::new(chat)) else {
+            self.refuse(
+                chat.to_owned(),
+                None,
+                Unsent::Text(String::new()),
+                Refusal::Offline,
+            );
+            return;
+        };
+        if let Some(caption) = caption {
+            self.xmpp_send_text(chat.to_owned(), caption, None, forwarded);
+        }
+        let id = new_id();
+        let room = is_room(chat);
+        if room {
+            self.ask_xmpp(Out::Join {
+                room: chat.to_owned(),
+            });
+        }
+        let mut stanza = if room {
+            XmppMessage::new_with_type(MessageType::Groupchat, Some(Jid::from(to)))
+        } else {
+            XmppMessage::chat(Some(Jid::from(to))).with_payload(ReceiptRequest)
+        }
+        .with_body(Lang::new(), url.to_owned())
+        .with_payload(Oob {
+            url: url.to_owned(),
+            desc: None,
+        });
+        stanza.id = Some(Id(id.clone()));
+        let _ = self.archive.set_meta(&file_key(chat, &id), url);
+        let name = file_name(url);
+        let row = Message {
+            id: id.clone(),
+            chat: chat.to_owned(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            history_order: None,
+            content: file_content(media(&name, 0, None), name, None),
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded,
+            thumbnail: None,
+        };
+        self.store_message(row, None, None);
+        self.awaiting_ack.remove(&id);
+        let _ = out.send(Out::Send {
+            stanza: stanza.into(),
+            chat: chat.to_owned(),
             id,
         });
     }
@@ -569,12 +842,19 @@ impl Worker {
 
     /// Files each path as a message and sends it through the server's HTTP
     /// File Upload, the caption first as its own text.
-    fn xmpp_send_files(&mut self, chat: ChatId, paths: Vec<PathBuf>, caption: Option<String>) {
+    fn xmpp_send_files(
+        &mut self,
+        chat: ChatId,
+        paths: Vec<PathBuf>,
+        caption: Option<String>,
+        mut quoting: Option<crate::model::ReplyTarget>,
+        forwarded: bool,
+    ) {
         let state = self.xmpp.as_ref();
         let out = state.and_then(|state| state.out.clone());
         let service = state.and_then(|state| state.upload.clone());
         let (Some(out), Ok(to)) = (out, BareJid::new(&chat)) else {
-            self.refuse(chat, None, Unsent::Text(String::new()), Refusal::Offline);
+            self.refuse(chat, quoting, Unsent::Text(String::new()), Refusal::Offline);
             return;
         };
         let Some(service) = service else {
@@ -583,10 +863,18 @@ impl Worker {
             ));
             return;
         };
+        if is_room(&chat) {
+            self.ask_xmpp(Out::Join { room: chat.clone() });
+        }
         if let Some(caption) = caption.filter(|caption| !caption.trim().is_empty()) {
-            self.xmpp_send_text(chat.clone(), caption);
+            self.xmpp_send_text(chat.clone(), caption, quoting.take(), forwarded);
         }
         for path in paths {
+            let quote = self.xmpp_outgoing_quote(&chat, quoting.take().as_ref());
+            let (quoted, reply_elements, fallback) = match quote {
+                Some((quoted, fallback, elements)) => (Some(quoted), elements, Some(fallback)),
+                None => (None, Vec::new(), None),
+            };
             let id = new_id();
             let name = path
                 .file_name()
@@ -605,11 +893,11 @@ impl Worker {
                 status: Delivery::Pending,
                 delivered_at: None,
                 read_at: None,
-                quoted: None,
+                quoted,
                 reactions: Vec::new(),
                 edited: false,
                 mentions: Vec::new(),
-                forwarded: false,
+                forwarded,
                 thumbnail: None,
             };
             self.store_message(row, None, None);
@@ -623,6 +911,8 @@ impl Worker {
                 id,
                 path,
                 name,
+                fallback,
+                reply_elements,
             ));
         }
     }
@@ -793,6 +1083,206 @@ pub(super) fn file_content(media: Media, file_name: String, caption: Option<Stri
     }
 }
 
+/// The clean file name a forwarded attachment should carry at its destination.
+pub(crate) fn forwarded_file_name(content: &Content, source: &std::path::Path) -> String {
+    if let Content::Document { file_name, .. } = content
+        && !file_name.trim().is_empty()
+    {
+        return safe_name(file_name);
+    }
+    source
+        .file_name()
+        .map(|name| safe_name(&name.to_string_lossy()))
+        .unwrap_or_else(|| "file".to_owned())
+}
+
+/// Any caption a forwarded media message carries.
+pub(crate) fn forwarded_caption(content: &Content) -> Option<String> {
+    match content {
+        Content::Image { caption, .. }
+        | Content::Video { caption, .. }
+        | Content::Document { caption, .. } => {
+            caption.clone().filter(|text| !text.trim().is_empty())
+        }
+        _ => None,
+    }
+}
+
+/// Copies a local attachment into a fresh subfolder of `cache_dir` so the
+/// destination account owns its own copy under its original file name.
+pub(crate) fn stage_forwarded_file(
+    cache_dir: &std::path::Path,
+    source: &std::path::Path,
+    clean_name: &str,
+) -> io::Result<PathBuf> {
+    let folder = cache_dir.join(format!("forwarded-{}", new_id()));
+    std::fs::create_dir_all(&folder)?;
+    let target = folder.join(safe_name(clean_name));
+    std::fs::copy(source, &target)?;
+    Ok(target)
+}
+
+/// Readable text for forwarding a non-file message to any network.
+pub(crate) fn forwarded_text(message: &Message) -> Option<String> {
+    match &message.content {
+        Content::Text { text, .. } | Content::Interactive { text, .. } => {
+            (!text.trim().is_empty()).then(|| text.clone())
+        }
+        Content::Location {
+            latitude,
+            longitude,
+            name,
+            address,
+        } => {
+            let mut lines = Vec::new();
+            if let Some(name) = name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(name.to_owned());
+            }
+            if let Some(addr) = address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                lines.push(addr.to_owned());
+            }
+            lines.push(format!("https://maps.google.com/?q={latitude},{longitude}"));
+            Some(lines.join("\n"))
+        }
+        Content::LiveLocation {
+            latitude,
+            longitude,
+            ..
+        } => Some(format!("https://maps.google.com/?q={latitude},{longitude}")),
+        Content::Contact {
+            display_name,
+            vcard,
+        } => {
+            let mut lines = vec![display_name.clone()];
+            for line in vcard.lines() {
+                if let Some((_, value)) = line.split_once(':') {
+                    let upper = line.to_ascii_uppercase();
+                    if upper.starts_with("TEL") || upper.starts_with("EMAIL") {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() && !lines.iter().any(|known| known == trimmed) {
+                            lines.push(trimmed.to_owned());
+                        }
+                    }
+                }
+            }
+            Some(lines.join("\n"))
+        }
+        Content::Poll {
+            question, options, ..
+        } => {
+            let mut lines = vec![question.clone()];
+            for option in options {
+                lines.push(format!("• {option}"));
+            }
+            Some(lines.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+fn has_attention(message: &XmppMessage) -> bool {
+    message.payloads.iter().any(|payload| {
+        payload.is("attention", NS_ATTENTION) || payload.is("buzz", NS_SPARK_BUZZ)
+    })
+}
+
+fn reply_elements(id: &str, to: &str, end: usize) -> Vec<Element> {
+    use tokio_xmpp::minidom::rxml::NcName;
+    let nc = |name: &'static str| NcName::try_from(name).expect("valid XML attribute name");
+    let mut reply_el = Element::builder("reply", NS_REPLY).attr(nc("id"), id);
+    if !to.is_empty() {
+        reply_el = reply_el.attr(nc("to"), to);
+    }
+    let body_range = Element::builder("body", NS_FALLBACK)
+        .attr(nc("start"), "0")
+        .attr(nc("end"), end.to_string())
+        .build();
+    let fallback_el = Element::builder("fallback", NS_FALLBACK)
+        .attr(nc("for"), NS_REPLY)
+        .append(body_range)
+        .build();
+    vec![reply_el.build(), fallback_el]
+}
+
+fn extract_reply(message: &XmppMessage, body: String) -> (String, Option<ReplyMeta>) {
+    let Some(reply_el) = message
+        .payloads
+        .iter()
+        .find(|payload| payload.is("reply", NS_REPLY))
+    else {
+        return (body, None);
+    };
+    let Some(id) = reply_el
+        .attr("id")
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    else {
+        return (body, None);
+    };
+    let to = reply_el
+        .attr("to")
+        .map(str::trim)
+        .filter(|to| !to.is_empty())
+        .map(str::to_owned);
+    let fallback_end = message
+        .payloads
+        .iter()
+        .find(|payload| {
+            payload.is("fallback", NS_FALLBACK)
+                && payload.attr("for").is_none_or(|ns| ns == NS_REPLY)
+        })
+        .and_then(|fallback| fallback.get_child("body", NS_FALLBACK))
+        .filter(|range| range.attr("start").is_none_or(|start| start == "0"))
+        .and_then(|range| range.attr("end")?.parse::<usize>().ok())
+        .filter(|end| *end > 0);
+    let (clean_body, fallback) = if let Some(end) = fallback_end {
+        let byte_end = body
+            .char_indices()
+            .nth(end)
+            .map_or(body.len(), |(idx, _)| idx);
+        let prefix = &body[..byte_end];
+        let rest = body[byte_end..]
+            .strip_prefix("\r\n")
+            .or_else(|| body[byte_end..].strip_prefix('\n'))
+            .unwrap_or(&body[byte_end..])
+            .to_owned();
+        (rest, clean_quote_prefix(prefix))
+    } else if body.starts_with('>') && body.contains('\n') {
+        let mut quoted_lines = Vec::new();
+        let mut rest_start = 0;
+        for line in body.split_inclusive('\n') {
+            if line.trim_start().starts_with('>') {
+                quoted_lines.push(line);
+                rest_start += line.len();
+            } else {
+                break;
+            }
+        }
+        let prefix = quoted_lines.concat();
+        (body[rest_start..].to_owned(), clean_quote_prefix(&prefix))
+    } else {
+        (body, None)
+    };
+    (
+        clean_body,
+        Some(ReplyMeta {
+            id,
+            to,
+            fallback,
+        }),
+    )
+}
+
+fn clean_quote_prefix(prefix: &str) -> Option<String> {
+    let joined: Vec<&str> = prefix
+        .lines()
+        .map(|line| line.trim_start().trim_start_matches('>').trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    (!joined.is_empty()).then(|| joined.join(" "))
+}
+
 /// Asks through a session and waits for the answer.
 async fn ask(
     out: &mpsc::UnboundedSender<Out>,
@@ -840,6 +1330,8 @@ async fn upload(
     id: String,
     path: PathBuf,
     name: String,
+    fallback: Option<String>,
+    reply_elements: Vec<Element>,
 ) {
     let uploaded = async {
         // shortcut: the file is read whole; Openfire's upload limit is 50 MB, stream it if that grows.
@@ -876,12 +1368,21 @@ async fn upload(
     match uploaded {
         Ok(address) => {
             // The address is the body as well, so clients without XEP-0066 show a link.
-            let mut stanza = XmppMessage::chat(Some(to))
-                .with_body(Lang::new(), address.clone())
-                .with_payload(Oob {
-                    url: address,
-                    desc: None,
-                });
+            let body = match fallback {
+                Some(prefix) => format!("{prefix}{address}"),
+                None => address.clone(),
+            };
+            let mut stanza = if is_room(&chat) {
+                XmppMessage::new_with_type(MessageType::Groupchat, Some(to))
+            } else {
+                XmppMessage::chat(Some(to)).with_payload(ReceiptRequest)
+            }
+            .with_body(Lang::new(), body)
+            .with_payload(Oob {
+                url: address,
+                desc: None,
+            });
+            stanza.payloads.extend(reply_elements);
             stanza.id = Some(Id(id.clone()));
             let _ = out.send(Out::Send {
                 stanza: stanza.into(),
@@ -1087,11 +1588,21 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming), nick: &str) -> Option<Sta
     match stanza {
         Stanza::Message(mut message) => {
             let room = message.type_ == MessageType::Groupchat;
+            let from = message.from.clone()?;
+            let chat = from.to_bare().to_string();
+            if !room
+                && matches!(
+                    message.type_,
+                    MessageType::Headline | MessageType::Chat | MessageType::Normal
+                )
+                && has_attention(&message)
+            {
+                report(Incoming::Attention { chat });
+                return None;
+            }
             if !room && !matches!(message.type_, MessageType::Chat | MessageType::Normal) {
                 return None;
             }
-            let from = message.from.clone()?;
-            let chat = from.to_bare().to_string();
             if let Ok(Some(receipt)) = message.extract_payload::<Receipt>() {
                 report(Incoming::Delivered {
                     chat,
@@ -1111,10 +1622,11 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming), nick: &str) -> Option<Sta
                 .flatten()
                 .map(|oob| oob.url)
                 .filter(|url| url.starts_with("http://") || url.starts_with("https://"));
-            let body = message
+            let raw_body = message
                 .get_best_body_cloned(Vec::new())
                 .map(|(_, body)| body)
                 .unwrap_or_default();
+            let (body, reply) = extract_reply(&message, raw_body);
             if body.trim().is_empty() && file.is_none() {
                 if let Some(state) = state
                     && !room
@@ -1158,6 +1670,7 @@ fn received(stanza: Stanza, report: &dyn Fn(Incoming), nick: &str) -> Option<Sta
                 timestamp,
                 file,
                 member,
+                reply,
             });
             // XEP-0184: tell the sender it arrived.
             receipt
@@ -1594,6 +2107,51 @@ mod tests {
         match heard.into_inner().as_slice() {
             [Incoming::Message { chat, id, body, .. }] => {
                 assert_eq!((chat.as_str(), id.as_str(), body.as_str()), ("ana@localhost", "abc", "oi"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attention_and_legacy_spark_buzz_report_attention() {
+        for (kind, ns, tag) in [
+            (MessageType::Headline, NS_ATTENTION, "attention"),
+            (MessageType::Normal, NS_SPARK_BUZZ, "buzz"),
+        ] {
+            let mut message = XmppMessage::new_with_type(kind, None);
+            message.from = Some(Jid::new("ana@localhost/Spark").unwrap());
+            message.payloads.push(Element::builder(tag, ns).build());
+            let heard = std::cell::RefCell::new(Vec::new());
+            assert!(received(message.into(), &|incoming| heard.borrow_mut().push(incoming), "me").is_none());
+            assert!(matches!(
+                heard.into_inner().as_slice(),
+                [Incoming::Attention { chat }] if chat == "ana@localhost"
+            ));
+        }
+    }
+
+    #[test]
+    fn a_reply_strips_its_fallback_and_names_the_quoted_message() {
+        let fallback = "> Ana: Reunião às 15h\n";
+        let mut message =
+            XmppMessage::chat(None).with_body(Lang::new(), format!("{fallback}Combinado!"));
+        message.from = Some(Jid::new("ana@localhost/Spark").unwrap());
+        message.id = Some(Id("r1".into()));
+        message
+            .payloads
+            .extend(reply_elements("m1", "ana@localhost", fallback.chars().count()));
+        let heard = std::cell::RefCell::new(Vec::new());
+        received(message.into(), &|incoming| heard.borrow_mut().push(incoming), "me");
+        match heard.into_inner().as_slice() {
+            [Incoming::Message {
+                body,
+                reply: Some(reply),
+                ..
+            }] => {
+                assert_eq!(body, "Combinado!");
+                assert_eq!(reply.id, "m1");
+                assert_eq!(reply.to.as_deref(), Some("ana@localhost"));
+                assert_eq!(reply.fallback.as_deref(), Some("Ana: Reunião às 15h"));
             }
             other => panic!("unexpected {other:?}"),
         }

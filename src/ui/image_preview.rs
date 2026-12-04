@@ -390,7 +390,9 @@ fn header(
                     actions.push(Action::CloseImagePreview);
                     actions.push(Action::Reply(message.clone()));
                 }
-                if theme::icon_button(
+                // Openfire/Spark has no reactions.
+                if !app.is_xmpp()
+                    && theme::icon_button(
                     ui,
                     Icon::Smile,
                     18.0,
