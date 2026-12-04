@@ -4310,3 +4310,7 @@ msgstr "Nenhuma equipe ainda. Elas aparecem depois que você entrar."
 #: src/ui/teams.rs
 msgid "No activity yet. Mentions, replies and reactions appear here."
 msgstr "Nenhuma atividade ainda. Menções, respostas e reações aparecem aqui."
+
+#: src/ui/contacts.rs
+msgid "Rooms"
+msgstr "Salas"
