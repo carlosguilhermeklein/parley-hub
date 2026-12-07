@@ -3375,6 +3375,29 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
                 app.account_menu = part != "accounts-closed";
             }
+            // A Microsoft Teams account on screen, with its chats, teams and
+            // channels; `teams-channels` shows the channels tab.
+            "teams" | "teams-channels" => {
+                let index = teams_sample(app);
+                app.active = index;
+                app.open_chat = Some(TEAMS_OPEN.into());
+                if part == "teams-channels" {
+                    app.page = Page::Calls;
+                    app.teams_tab = crate::model::TeamsTab::Channels;
+                }
+            }
+            // An Openfire/Spark account on screen, with a person and a room.
+            "spark" => {
+                let index = spark_sample(app);
+                app.active = index;
+                app.open_chat = Some(SPARK_OPEN.into());
+            }
+            // WhatsApp, Teams and Spark side by side, the switcher open.
+            "hub" => {
+                teams_sample(app);
+                spark_sample(app);
+                app.account_menu = true;
+            }
             // One pinned message: its line under the chat header and its mark
             // on the bubble.
             "pinned" => pin_sample(app),
@@ -4362,6 +4385,288 @@ fn sample_qr() -> String {
 }
 
 /// Names of all sample chats.
+/// The Teams chat the `teams` page opens.
+const TEAMS_OPEN: &str = "19:demo-beatriz_demo-me@unq.gbl.spaces";
+
+/// The Openfire/Spark chat the `spark` page opens.
+const SPARK_OPEN: &str = "plantao@conference.chat.empresa.local";
+
+/// Adds a demo account of another network once, with `chats` (id, name,
+/// unread) and their messages, and returns its index.
+fn network_account(
+    app: &mut App,
+    number: &str,
+    settings: crate::settings::AccountSettings,
+    me: (&str, &str),
+    chats: &[(&str, &str, u32)],
+    messages: Vec<Message>,
+) -> usize {
+    let id = crate::model::AccountId::parse(number).expect("demo account");
+    if let Some(index) = app.accounts.iter().position(|account| account.id == id) {
+        return index;
+    }
+    let Ok((mut account, _)) = crate::account::Account::detached(&app.dirs, id, settings) else {
+        return app.active;
+    };
+    account.me = Some(me.0.into());
+    account.me_name = Some(me.1.into());
+    account.link = crate::backend::LinkStatus::Connected;
+    let now = crate::util::now();
+    for (index, (chat_id, name, unread)) in chats.iter().enumerate() {
+        let mut chat = Chat::new((*chat_id).into(), (*name).into());
+        chat.unread = *unread;
+        let rows: Vec<Message> = messages
+            .iter()
+            .filter(|row| row.chat == *chat_id)
+            .cloned()
+            .collect();
+        chat.last_activity = rows
+            .last()
+            .map_or(now - 3_600 * (index as i64 + 1), |row| row.timestamp);
+        chat.last = rows.last().map(|last| crate::model::LastMessage {
+            labelled: last.content.labelled(),
+            from_me: last.from_me,
+            sender: last.sender.clone(),
+            sender_name: last.sender_name.clone(),
+            summary: last.summary(),
+            full: last.content.full_summary(),
+            status: last.status,
+        });
+        account.chats.push(chat);
+        for row in rows.iter().filter(|row| !row.from_me) {
+            account.contacts.insert(
+                row.sender.clone(),
+                Contact {
+                    id: row.sender.clone(),
+                    full_name: row.sender_name.clone(),
+                    first_name: None,
+                    push_name: None,
+                },
+            );
+        }
+        if !rows.is_empty() {
+            // The whole history is here: nothing more to ask for.
+            let conversation = account.conversations.entry((*chat_id).into()).or_default();
+            conversation.messages = rows;
+            conversation.complete = true;
+            conversation.phone_exhausted = true;
+        }
+    }
+    account
+        .chats
+        .sort_by_key(|chat| std::cmp::Reverse(chat.last_activity));
+    app.accounts.push(account);
+    app.accounts.len() - 1
+}
+
+/// A text message in a demo chat of another network, from `sender` (our own
+/// when `None`).
+fn network_text(
+    chat: &str,
+    id: &str,
+    sender: Option<(&str, &str)>,
+    timestamp: i64,
+    text: &str,
+) -> Message {
+    let mut row = message(
+        chat,
+        id,
+        sender.is_none(),
+        timestamp,
+        Content::Text {
+            text: text.into(),
+            preview: None,
+        },
+    );
+    if let Some((id, name)) = sender {
+        row.sender = id.into();
+        row.sender_name = Some(name.into());
+    }
+    row
+}
+
+/// A Microsoft Teams account: a person, a group chat and a channel, its
+/// teams with their channels, and some activity.
+fn teams_sample(app: &mut App) -> usize {
+    let now = crate::util::now();
+    let beatriz = ("8:orgid:demo-beatriz", "Beatriz Lima");
+    let marcos = ("8:orgid:demo-marcos", "Marcos Alves");
+    let n2 = "19:demo-suporte-n2@thread.v2";
+    let geral = "19:demo-geral@thread.tacv2";
+    let messages = vec![
+        network_text(
+            geral,
+            "t-geral-1",
+            Some(marcos),
+            now - 7_200,
+            "Bom dia, time! A planilha de escala de dezembro já está no canal.",
+        ),
+        network_text(
+            n2,
+            "t-n2-1",
+            Some(marcos),
+            now - 2_400,
+            "Alguém pega o chamado 4821? Cliente sem acesso ao portal.",
+        ),
+        network_text(
+            n2,
+            "t-n2-2",
+            None,
+            now - 2_300,
+            "Peguei. Já estou falando com ele pelo WhatsApp.",
+        ),
+        network_text(
+            TEAMS_OPEN,
+            "t-bia-1",
+            Some(beatriz),
+            now - 900,
+            "Oi! Conseguiu ver o relatório de atendimentos da semana?",
+        ),
+        network_text(
+            TEAMS_OPEN,
+            "t-bia-2",
+            None,
+            now - 840,
+            "Vi sim. O tempo médio de resposta caiu para 4 minutos.",
+        ),
+        network_text(
+            TEAMS_OPEN,
+            "t-bia-3",
+            Some(beatriz),
+            now - 780,
+            "Ótimo! Vou levar esse número para a reunião das 15h.",
+        ),
+        network_text(
+            TEAMS_OPEN,
+            "t-bia-4",
+            None,
+            now - 120,
+            "Combinado. Te mando o resumo dos chamados abertos antes disso.",
+        ),
+    ];
+    let settings = crate::settings::AccountSettings {
+        teams: true,
+        ..Default::default()
+    };
+    let index = network_account(
+        app,
+        "3",
+        settings,
+        ("8:orgid:demo-me", "Ana Souza (Contoso)"),
+        &[
+            (TEAMS_OPEN, beatriz.1, 0),
+            (n2, "Suporte N2", 2),
+            (geral, "Atendimento · Geral", 1),
+            ("19:demo-me_demo-rh@unq.gbl.spaces", "Recursos Humanos", 0),
+        ],
+        messages,
+    );
+    let account = &mut app.accounts[index];
+    if account.teams_channels.is_empty() {
+        account.teams_channels = vec![
+            (
+                "Atendimento".into(),
+                vec![
+                    (geral.into(), "Geral".into()),
+                    ("19:demo-plantao@thread.tacv2".into(), "Plantão".into()),
+                    ("19:demo-qualidade@thread.tacv2".into(), "Qualidade".into()),
+                ],
+            ),
+            (
+                "TI".into(),
+                vec![("19:demo-infra@thread.tacv2".into(), "Infraestrutura".into())],
+            ),
+        ];
+        account.teams_activity = vec![crate::model::TeamsActivity {
+            chat: geral.into(),
+            place: "Atendimento · Geral".into(),
+            who: marcos.1.into(),
+            preview: "Bom dia, time! A planilha de escala de dezembro já está no canal.".into(),
+            timestamp: now - 7_200,
+            read: false,
+        }];
+    }
+    index
+}
+
+/// An Openfire/Spark account: a room and two people.
+fn spark_sample(app: &mut App) -> usize {
+    let now = crate::util::now();
+    let rafael = (
+        "plantao@conference.chat.empresa.local/Rafael",
+        "Rafael Costa",
+    );
+    let julia = (
+        "plantao@conference.chat.empresa.local/Julia",
+        "Júlia Mendes",
+    );
+    let person = "rafael@chat.empresa.local";
+    let messages = vec![
+        network_text(
+            person,
+            "x-rafael-1",
+            Some((person, rafael.1)),
+            now - 5_400,
+            "Pode me passar o ramal do financeiro?",
+        ),
+        network_text(
+            person,
+            "x-rafael-2",
+            None,
+            now - 5_300,
+            "Claro: 4410. Eles atendem até as 18h.",
+        ),
+        network_text(
+            SPARK_OPEN,
+            "x-room-1",
+            Some(rafael),
+            now - 1_500,
+            "Sistema de pedidos voltou. Podem testar?",
+        ),
+        network_text(
+            SPARK_OPEN,
+            "x-room-2",
+            Some(julia),
+            now - 1_380,
+            "Testei aqui, tudo certo do meu lado.",
+        ),
+        network_text(
+            SPARK_OPEN,
+            "x-room-3",
+            None,
+            now - 1_320,
+            "Aqui também. Aviso os clientes que estavam na fila.",
+        ),
+        network_text(
+            SPARK_OPEN,
+            "x-room-4",
+            Some(rafael),
+            now - 300,
+            "Valeu, pessoal! Fecho o incidente então.",
+        ),
+    ];
+    let settings = crate::settings::AccountSettings {
+        xmpp: Some(crate::settings::XmppAccount {
+            jid: "ana@chat.empresa.local".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    network_account(
+        app,
+        "4",
+        settings,
+        ("ana@chat.empresa.local", "Ana Souza (Spark)"),
+        &[
+            (SPARK_OPEN, "Plantão", 0),
+            (person, rafael.1, 0),
+            ("julia@chat.empresa.local", julia.1, 1),
+            ("diretoria@conference.chat.empresa.local", "Diretoria", 0),
+        ],
+        messages,
+    )
+}
+
 pub fn sample_ids() -> Vec<&'static str> {
     SAMPLES.iter().map(|sample| sample.id).collect()
 }
@@ -10099,6 +10404,11 @@ mod tests {
             "accounts-muted",
             "accounts-muted,light",
             "account-menu",
+            "teams",
+            "teams-channels",
+            "spark",
+            "hub",
+            "hub,light",
             "light",
             "archived",
             "chat-search",

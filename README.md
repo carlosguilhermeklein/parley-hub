@@ -4,20 +4,58 @@
 
 Parley Hub é baseado no [ZapFast](https://github.com/crmne/zapfast), um cliente de WhatsApp nativo escrito em Rust com [egui](https://www.egui.rs). Ele mantém tudo o que o ZapFast faz e acrescenta recursos de atendimento e suporte a outras plataformas.
 
+![Parley Hub com contas de WhatsApp, Microsoft Teams e Openfire/Spark lado a lado](docs/assets/images/readme/contas.webp)
+
 ## O que já funciona
 
-- Tudo do ZapFast: mensagens, mídia, chamadas, histórico criptografado, várias contas de WhatsApp na mesma janela.
-- **Assinatura de atendente por número:** cada número conectado tem seu próprio liga/desliga e nome de atendente, que vai em negrito na primeira linha das mensagens enviadas (`*Nome:*`). Fica em Configurações → Atendente, ou no botão ao lado de Enviar.
+Cada conta aparece na barra da esquerda com a cor da sua rede. Dá para ter vários números de WhatsApp, contas do Teams e contas do Spark ao mesmo tempo e trocar entre elas com um clique.
 
-## Em construção
+### WhatsApp
 
-| Fase | Entrega |
+Tudo do ZapFast: mensagens, mídia, chamadas de voz e vídeo, histórico criptografado e vários números na mesma janela. Por cima disso, o Parley Hub acrescenta:
+
+- **Assinatura de atendente por número:** cada número tem seu próprio liga/desliga e nome de atendente, que vai em negrito na primeira linha das mensagens enviadas (`*Nome:*`). Fica em Configurações → Atendente, ou no botão ao lado de Enviar.
+- **Imprimir** fotos e documentos recebidos.
+- **Enviar contatos** do WhatsApp para outra conversa.
+- **Membros do grupo** com foto e número, e busca por nome ou número nos grupos grandes.
+
+| Conversa | Detalhes do grupo |
 |---|---|
-| 1 | Contas Openfire/Spark (XMPP): conversas, salas, presença e arquivos |
-| 2 | Contas Microsoft Teams: conversas, canais e arquivos |
-| 3 | Chamadas pelo Teams |
+| ![Conversa no WhatsApp](docs/assets/images/readme/whatsapp.webp) | ![Membros do grupo com busca](docs/assets/images/readme/grupo.webp) |
+
+### Microsoft Teams
+
+- Conversas individuais e em grupo, com histórico e mensagens ao vivo.
+- Equipes e canais, e o feed de atividade.
+- Responder, reagir, editar e apagar mensagens.
+- Enviar e receber arquivos.
+- Buscar pessoas no diretório, inclusive de outras organizações.
+
+| Conversa | Equipes e canais |
+|---|---|
+| ![Conversa no Microsoft Teams](docs/assets/images/readme/teams.webp) | ![Equipes e canais do Teams](docs/assets/images/readme/teams-canais.webp) |
+
+### Openfire/Spark (XMPP)
+
+- Login como o Spark: usuário simples, usuário do Windows e certificado fixado.
+- Lista de contatos com presença, conversas e salas.
+- Arquivos, confirmação de entrega e aviso de digitando.
+- Responder, encaminhar e chamar a atenção de um contato.
+- Mensagem em massa para vários contatos, como no Spark.
+
+![Sala do Openfire/Spark](docs/assets/images/readme/spark.webp)
+
+### Entre as redes
+
+- **Encaminhar** uma mensagem de uma rede para outra, por exemplo do WhatsApp para o Teams.
 
 Nenhuma conta é obrigatória: use só as plataformas que precisar.
+
+## Ainda não tem
+
+- Chamadas pelo Teams e pelo Spark (as chamadas funcionam só no WhatsApp).
+
+Os prints usam o modo demo, com conversas fictícias: `cargo run --features demo -- --demo-page hub`. As telas acima são as páginas `hub`, `chat`, `group-admin`, `teams`, `teams-channels` e `spark`, capturadas com `--demo-shot arquivo.png --demo-size 1280x800`.
 
 ## Compilar no Windows
 
