@@ -124,9 +124,9 @@ futures = "0.3"
 # Microsoft Teams accounts: the UI-free crates of rusty-teams (MIT), pinned.
 # They talk to the same web APIs as the Teams web app, signed in through a
 # hidden WebView2 page; Microsoft may change those APIs at any time.
-teams_session = { package = "session", git = "https://github.com/danieldaeschle/rusty-teams", rev = "9ebd57973ad72f6879946ca0bd893e03d163d63c" }
-teams_chatsvc = { package = "chatsvc", git = "https://github.com/danieldaeschle/rusty-teams", rev = "9ebd57973ad72f6879946ca0bd893e03d163d63c" }
-teams_graph = { package = "graph", git = "https://github.com/danieldaeschle/rusty-teams", rev = "9ebd57973ad72f6879946ca0bd893e03d163d63c" }
+teams_session = { package = "session", git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
+teams_chatsvc = { package = "chatsvc", git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
+teams_graph = { package = "graph", git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
 qrcode = { version = "0.14", default-features = false }
 # Downloads profile pictures. The protocol library already includes this crate
 # and TLS stack.
@@ -344,7 +344,7 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-avf
 
 [target.'cfg(windows)'.dependencies]
 # The hidden WebView2 page Teams accounts sign in through (rusty-teams, pinned).
-teams_webview = { package = "webview", git = "https://github.com/danieldaeschle/rusty-teams", rev = "9ebd57973ad72f6879946ca0bd893e03d163d63c" }
+teams_webview = { package = "webview", git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
 windows-native-keyring-store = { version = "1.1", default-features = false }
 # Locale calls, the taskbar's light or dark style, and printing attachments.
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
