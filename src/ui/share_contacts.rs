@@ -47,6 +47,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     let hint = crate::i18n::gettext(app.locale, "Search contacts");
     let search = super::widgets::search_field(
         ui,
+        app.locale,
         &palette,
         field,
         &mut app.shared_contacts_search,

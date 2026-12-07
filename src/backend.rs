@@ -101,8 +101,13 @@ mod tests {
     fn backend_waits_for_window_acknowledgement_before_touching_storage() {
         let directory = tempfile::tempdir().unwrap();
         let dirs = crate::paths::AppDirs::under(directory.path());
-        let mut backend =
-            super::Backend::spawn(dirs.as_account(), super::Waker::default(), None, false);
+        let mut backend = super::Backend::spawn(
+            dirs.as_account(),
+            crate::i18n::Locale::default(),
+            super::Waker::default(),
+            None,
+            false,
+        );
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
         // Closing before a first frame must cancel startup without connecting
@@ -371,9 +376,11 @@ pub enum Command {
         message: String,
     },
     /// Requests a profile picture; `full` selects the info-dialog size.
+    /// `force` asks WhatsApp even when the cached copy is still fresh.
     FetchAvatar {
         id: String,
         full: bool,
+        force: bool,
     },
     /// Loads archived messages from `id` through the current page.
     LoadUntil {
@@ -631,6 +638,13 @@ pub enum Command {
     FirstNamesRecovered {
         complete: bool,
     },
+    /// Internal: the names of bot chats, from their profiles; `failed` when
+    /// the query failed and should be asked again on the next connection.
+    BotNames {
+        generation: u64,
+        names: Vec<(String, String)>,
+        failed: bool,
+    },
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.
     StarsRecovered {
@@ -805,6 +819,12 @@ pub enum Command {
     /// Opens the log, or shows it in its folder, off the interface thread;
     /// only a failure reports back.
     OpenLog(PathBuf),
+    /// Shows a downloaded attachment in its folder off the interface thread.
+    ShowFileInFolder {
+        chat: ChatId,
+        message: String,
+        path: PathBuf,
+    },
     /// Asks for one folder, then saves every named attachment into it.
     SaveAttachments {
         files: Vec<(std::path::PathBuf, String)>,
@@ -1044,6 +1064,9 @@ pub enum Command {
     Relink,
     /// Use this proxy setting and reconnect. Empty follows the environment.
     SetProxy(String),
+    /// The language of the worker's own words to the person: file dialog
+    /// titles and failure texts. A worker starts in it; this follows a change.
+    SetLocale(crate::i18n::Locale),
     /// Sets aside an unreadable archive and the linked session, then starts
     /// over with a new archive and a new link.
     StartOverArchive,
@@ -1118,6 +1141,9 @@ pub enum Command {
     AvatarFailed {
         id: String,
         full: bool,
+        force: bool,
+        /// The failed attempt's number, which the retry counts.
+        attempt: u32,
     },
     /// Internal account about-text result.
     MeInfo {
@@ -1867,9 +1893,13 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// `xmpp` makes it an Openfire/Spark account instead of a WhatsApp number.
+    /// `locale` is the interface's language from the first moment: the worker
+    /// opens the archive and links before it reads its first command, and it
+    /// may have to say why that failed. `xmpp` makes it an Openfire/Spark
+    /// account instead of a WhatsApp number.
     pub fn spawn(
         dirs: AccountDirs,
+        locale: crate::i18n::Locale,
         waker: Waker,
         xmpp: Option<crate::settings::XmppAccount>,
         teams: bool,
@@ -1891,6 +1921,7 @@ impl Backend {
                     if started.await.is_ok() {
                         worker::run(
                             dirs,
+                            locale,
                             event_tx,
                             worker_commands,
                             command_rx,

@@ -305,7 +305,11 @@ impl Worker {
                     });
                     if !sent {
                         self.emit(Event::Error(
-                            "Could not send: this account is offline.".to_owned(),
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not send: this account is offline.",
+                            )
+                            .into_owned(),
                         ));
                     }
                 }
@@ -368,7 +372,10 @@ impl Worker {
                     });
                 match saved {
                     Ok(()) => self.xmpp_send_files(chat, vec![path], caption, quoting, false),
-                    Err(error) => self.emit(Event::Error(format!("Not sent: {error}"))),
+                    Err(error) => self.emit(Event::Error(
+                        crate::i18n::gettext(self.locale, "Not sent: {error}")
+                            .replace("{error}", &error),
+                    )),
                 }
             }
             Command::Download {
@@ -736,10 +743,13 @@ impl Worker {
 
     fn xmpp_forward(&mut self, from_chat: ChatId, messages: Vec<String>, to_chats: Vec<ChatId>) {
         if to_chats.len() > crate::model::FORWARD_LIMIT {
-            self.emit(Event::Error(format!(
-                "Messages can be forwarded to up to {} chats at once",
-                crate::model::FORWARD_LIMIT
-            )));
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Messages can be forwarded to up to {limit} chats at once",
+                )
+                .replace("{limit}", &crate::model::FORWARD_LIMIT.to_string()),
+            ));
             return;
         }
         let cache = self.dirs.media_cache_dir();
@@ -887,7 +897,11 @@ impl Worker {
         };
         let Some(service) = service else {
             self.emit(Event::Error(
-                "Not sent: this Openfire server does not offer file upload".to_owned(),
+                crate::i18n::gettext(
+                    self.locale,
+                    "Not sent: this Openfire server does not offer file upload",
+                )
+                .into_owned(),
             ));
             return;
         };

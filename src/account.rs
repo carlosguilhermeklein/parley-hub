@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::app::{AttachmentDraft, ComposerMention, Conversation};
 use crate::backend::{Backend, LinkStatus, Waker};
@@ -32,6 +32,12 @@ pub struct XmppForm {
 }
 
 /// One account's runtime state: a WhatsApp number or an Openfire/Spark user.
+/// How old a remembered chat picture may be before opening the chat asks
+/// WhatsApp for it again. A picture changed on the phone then shows without
+/// waiting out the worker's day-long cache.
+pub(crate) const AVATAR_REVALIDATE: Duration = Duration::from_secs(15 * 60);
+
+/// One WhatsApp account's runtime state.
 pub struct Account {
     pub id: AccountId,
     pub dirs: AccountDirs,
@@ -90,6 +96,9 @@ pub struct Account {
     pub(crate) avatar_requests: HashSet<String>,
     pub(crate) avatars_full: HashMap<String, Option<PathBuf>>,
     pub(crate) avatar_full_requests: HashSet<String>,
+    /// When each picture was last revalidated, by id and size, so opening a
+    /// chat again within `AVATAR_REVALIDATE` does not ask WhatsApp again.
+    pub(crate) avatar_revalidations: HashMap<(String, bool), Instant>,
     pub(crate) played_told: HashSet<String>,
     /// How far each downloading attachment has got, by chat and message, as
     /// the worker last said.
@@ -241,6 +250,7 @@ impl Account {
             avatar_requests: HashSet::new(),
             avatars_full: HashMap::new(),
             avatar_full_requests: HashSet::new(),
+            avatar_revalidations: HashMap::new(),
             played_told: HashSet::new(),
             download_progress: HashMap::new(),
             uploads: Vec::new(),
@@ -323,8 +333,12 @@ impl Account {
             AccountSettings::default()
         };
         resolve_wallpaper_path(&dirs, &mut settings);
+        // The worker's own words start in the interface's language, read the
+        // same way the window reads it: no command can reach it that early.
+        let locale = crate::i18n::resolve(legacy.interface_language);
         let backend = Backend::spawn(
             dirs.clone(),
+            locale,
             waker.clone(),
             settings.xmpp.clone(),
             settings.teams,
@@ -422,9 +436,50 @@ impl Account {
             self.backend.send(crate::backend::Command::FetchAvatar {
                 id: id.to_owned(),
                 full: false,
+                force: false,
             });
         }
         None
+    }
+
+    /// Asks WhatsApp for a chat's picture again when the remembered copy is
+    /// old, so a picture changed on the phone shows without waiting out the
+    /// cache. A forced lookup shows the cached picture first, and opening the
+    /// chat again within `AVATAR_REVALIDATE` does not ask again (#1062).
+    pub fn revalidate_avatar(&mut self, id: &str, full: bool, now: Instant) {
+        let remembered = if full {
+            &self.avatars_full
+        } else {
+            &self.avatars
+        };
+        let age = remembered
+            .get(id)
+            .and_then(Option::as_ref)
+            .and_then(|path| path.metadata().ok())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.elapsed().ok());
+        if age.is_some_and(|age| age < AVATAR_REVALIDATE) {
+            return;
+        }
+        if self
+            .avatar_revalidations
+            .get(&(id.to_owned(), full))
+            .is_some_and(|last| now.duration_since(*last) < AVATAR_REVALIDATE)
+        {
+            return;
+        }
+        self.avatar_revalidations.insert((id.to_owned(), full), now);
+        let requests = if full {
+            &mut self.avatar_full_requests
+        } else {
+            &mut self.avatar_requests
+        };
+        requests.insert(id.to_owned());
+        self.backend.send(crate::backend::Command::FetchAvatar {
+            id: id.to_owned(),
+            full,
+            force: true,
+        });
     }
 
     /// Our phone number, formatted, once WhatsApp has told us.

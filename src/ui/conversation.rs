@@ -54,11 +54,6 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
 /// The side of a selecting row's check box, and the column that holds it.
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
-/// Footer label on an outgoing message that failed to send.
-const NOT_SENT: &str = "Not sent";
-const NOT_SENT_HINT: &str =
-    "This message could not be sent, and ZapFast will not retry it. Send it again yourself.";
-
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let Some(chat) = app.current_chat().cloned() else {
         super::banner(app, ui);
@@ -990,7 +985,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         let back_label = if app.page == crate::model::Page::Calls {
                             crate::i18n::gettext(app.locale, "Back to the calls").into_owned()
                         } else {
-                            "Back to chats".to_owned()
+                            crate::i18n::gettext(app.locale, "Back to chats").into_owned()
                         };
                         let back = theme::icon_button(
                             ui,
@@ -1039,6 +1034,35 @@ pub(crate) fn header_row_id() -> egui::Id {
     egui::Id::unique("conversation-header-row")
 }
 
+/// What the header says of `names` doing `activity` in a group. Filled in
+/// one pass, so that a name which reads like a placeholder of the sentence
+/// goes in as it is.
+fn group_activity_line(
+    locale: crate::i18n::Locale,
+    activity: ChatActivity,
+    names: &[&str],
+) -> Option<String> {
+    match (activity, names) {
+        (_, []) => None,
+        (ChatActivity::RecordingAudio, [one]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{name} is recording audio…"),
+            &[("name", *one)],
+        )),
+        (ChatActivity::RecordingAudio, [rest @ .., last]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{names} and {last} are recording audio…"),
+            &[("names", &rest.join(", ")), ("last", *last)],
+        )),
+        (_, [one]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{name} is typing…"),
+            &[("name", *one)],
+        )),
+        (_, [rest @ .., last]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{names} and {last} are typing…"),
+            &[("names", &rest.join(", ")), ("last", *last)],
+        )),
+    }
+}
+
 /// Chat-header subtitle.
 fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
     let palette = app.palette;
@@ -1052,22 +1076,7 @@ fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
                     .filter(|(_, _, other)| *other == activity)
                     .map(|(_, name, _)| name.as_str())
                     .collect();
-                match (activity, names.as_slice()) {
-                    (_, []) => None,
-                    (ChatActivity::RecordingAudio, [one]) => Some(
-                        crate::i18n::gettext(app.locale, "{name} is recording audio…")
-                            .replace("{name}", one),
-                    ),
-                    (ChatActivity::RecordingAudio, [rest @ .., last]) => Some(
-                        crate::i18n::gettext(app.locale, "{names} and {last} are recording audio…")
-                            .replace("{names}", &rest.join(", "))
-                            .replace("{last}", last),
-                    ),
-                    (_, [one]) => Some(format!("{one} is typing…")),
-                    (_, [rest @ .., last]) => {
-                        Some(format!("{} and {last} are typing…", rest.join(", ")))
-                    }
-                }
+                group_activity_line(app.locale, activity, &names)
             };
             [ChatActivity::Typing, ChatActivity::RecordingAudio]
                 .into_iter()
@@ -1077,7 +1086,7 @@ fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
         } else if activity == ChatActivity::RecordingAudio {
             crate::i18n::gettext(app.locale, "recording audio…").into_owned()
         } else {
-            "typing…".to_owned()
+            crate::i18n::gettext(app.locale, "typing…").into_owned()
         };
         return (text, palette.accent);
     }
@@ -1085,7 +1094,7 @@ fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
         let names = app.participant_names(chat);
         return (
             if names.is_empty() {
-                "Group".to_owned()
+                crate::i18n::gettext(app.locale, "Group").into_owned()
             } else {
                 names
             },
@@ -1651,14 +1660,26 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         ui.horizontal(|ui| {
                             let width = 230.0;
                             ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
-                            theme::text(ui, "Only", theme::regular(13.5), palette.secondary);
-                            theme::text(ui, "admins", theme::semibold(13.5), palette.accent);
-                            theme::text(
-                                ui,
-                                "can send messages",
-                                theme::regular(13.5),
-                                palette.secondary,
+                            // One sentence, so a language puts its words in its
+                            // own order; "admins" keeps the accent.
+                            let sentence = crate::i18n::gettext(
+                                app.locale,
+                                "Only {admins} can send messages",
                             );
+                            let admins = crate::i18n::gettext(app.locale, "admins");
+                            let (before, after) = sentence.split_once("{admins}").map_or(
+                                (sentence.as_ref(), ""),
+                                |(before, after)| (before, after),
+                            );
+                            for (part, font, color) in [
+                                (before.trim_end(), theme::regular(13.5), palette.secondary),
+                                (admins.as_ref(), theme::semibold(13.5), palette.accent),
+                                (after.trim_start(), theme::regular(13.5), palette.secondary),
+                            ] {
+                                if !part.is_empty() {
+                                    theme::text(ui, part, font, color);
+                                }
+                            }
                         });
                     }
                     ui.add_space(8.0);
@@ -1702,7 +1723,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if theme::icon_button(
                                         ui, Icon::X, 16.0, palette.secondary, palette.text,
-                                        "Cancel reply (Esc)",
+                                        crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
                                     ).clicked() {
                                         app.actions.push(Action::CancelReply);
                                     }
@@ -1856,7 +1877,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                             palette.secondary
                         },
                         palette.text,
-                        "Emoji, GIFs, and stickers",
+                        crate::i18n::gettext(app.locale, "Emoji, GIFs, and stickers").as_ref(),
                     )).tab_stop(Stop::Emoji);
                     app.picker_anchor = Some(smile.rect);
                     if smile.clicked() {
@@ -2029,7 +2050,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     ui.ctx().request_discard("composer height changed");
                                 }
                                 let response = output.response.response.clone().tab_stop(Stop::Composer);
-                                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label("Message"));
+                                let label = crate::i18n::gettext(app.locale, "Message");
+                ui.ctx()
+                    .accesskit_node_builder(response.id, |node| node.set_label(label.as_ref()));
                                 let keyboard_menu = response.has_focus()
                                     && ui.input_mut(|input| super::keys::take_exact(input, Modifiers::SHIFT, Key::F10));
                                 let menu_id = egui::Popup::default_response_id(&response);
@@ -2049,6 +2072,23 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     use crate::model::ComposerFormat;
                                     let range = output.state.cursor.char_range().map(|range| range.as_sorted_char_range());
                                     let selected = range.as_ref().is_some_and(|range| !range.is_empty());
+                                    let (start, end) = range.as_ref().map_or((0, 0), |range| (range.start.0, range.end.0));
+                                    for (enabled, label, action) in [
+                                        (selected, crate::i18n::gettext(app.locale, "Cut"), Action::CutComposer { start, end }),
+                                        (selected, crate::i18n::gettext(app.locale, "Copy"), Action::CopyComposer { start, end }),
+                                        (true, crate::i18n::gettext(app.locale, "Select all"), Action::SelectComposerAll),
+                                        (true, crate::i18n::gettext(app.locale, "Paste"), Action::PasteComposer),
+                                    ] {
+                                        let button = ui.add_enabled(enabled, egui::Button::new(label));
+                                        if enabled && first_item.is_none() {
+                                            first_item = Some(button.id);
+                                        }
+                                        if button.clicked() {
+                                            app.actions.push(action);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
                                     ui.add_enabled_ui(selected, |ui| {
                                         for (format, label) in [
                                             (ComposerFormat::Bold, crate::i18n::gettext(app.locale, "Bold")),
@@ -2057,7 +2097,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                             (ComposerFormat::Monospace, crate::i18n::gettext(app.locale, "Monospace")),
                                         ] {
                                             let button = ui.button(label);
-                                            if format == ComposerFormat::Bold && ui.is_visible() {
+                                            if first_item.is_none() && ui.is_visible() {
                                                 first_item = Some(button.id);
                                             }
                                             if button.clicked() {
@@ -2180,7 +2220,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         fill,
                         hover,
                         palette.secondary,
-                        "Record a voice message",
+                        crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
                     )
                     .tab_stop(Stop::Send)
                     .clicked()
@@ -2193,7 +2233,15 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     } else {
                         Icon::Send
                     };
-                    if theme::circle_button(ui, icon_kind, button_width, fill, hover, icon, "Send")
+                    if theme::circle_button(
+                        ui,
+                        icon_kind,
+                        button_width,
+                        fill,
+                        hover,
+                        icon,
+                        crate::i18n::gettext(app.locale, "Send").as_ref(),
+                    )
                         .tab_stop(Stop::Send)
                         .clicked()
                     {
@@ -2596,7 +2644,12 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             theme::icon(ui, Icon::Pencil, 16.0, palette.accent);
-            theme::text(ui, "Editing message", theme::semibold(12.5), palette.accent);
+            theme::text(
+                ui,
+                crate::i18n::gettext(app.locale, "Editing message"),
+                theme::semibold(12.5),
+                palette.accent,
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
@@ -2604,7 +2657,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
                     16.0,
                     palette.secondary,
                     palette.text,
-                    "Stop editing (Esc)",
+                    crate::i18n::gettext(app.locale, "Stop editing (Esc)").as_ref(),
                 )
                 .clicked()
                 {
@@ -2619,7 +2672,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
 fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     let palette = app.palette;
     let who = if quoted.from_me {
-        "You".to_owned()
+        crate::i18n::gettext(app.locale, "You").into_owned()
     } else {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
@@ -2634,7 +2687,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                 ui.set_max_width((ui.available_width() - 40.0).max(0.0));
                 widgets::rich_text(
                     ui,
-                    &format!("Replying to {who}"),
+                    &crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who),
                     theme::semibold(12.5),
                     palette.accent,
                 );
@@ -2647,7 +2700,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                     16.0,
                     palette.secondary,
                     palette.text,
-                    "Cancel reply (Esc)",
+                    crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
                 )
                 .clicked()
                 {
@@ -2837,6 +2890,11 @@ fn album_id(message: &Message) -> Option<&str> {
 /// as one, as the phone groups them.
 const LOOSE_ALBUM_MIN: usize = 4;
 
+/// The longest pause between two consecutive loose pictures that still keeps
+/// them in one album. A longer one marks the end of a batch, as the phone
+/// splits them.
+const LOOSE_ALBUM_GAP: i64 = 2 * 60;
+
 /// Whether a message can join a run of pictures no album id ties together:
 /// a plain photo, with nothing of its own to say beside the picture.
 fn loose_picture(message: &Message) -> bool {
@@ -2847,27 +2905,35 @@ fn loose_picture(message: &Message) -> bool {
 }
 
 /// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
-/// consecutive, from one sender, on one day.
+/// consecutive, from one sender, on one day, each following the previous one
+/// within [`LOOSE_ALBUM_GAP`].
 fn loose_run(messages: &[Message], index: usize) -> Option<std::ops::Range<usize>> {
-    let message = messages
+    messages
         .get(index)
         .filter(|message| loose_picture(message))?;
-    let joins = |other: &Message| {
-        loose_picture(other)
-            && other.from_me == message.from_me
-            && other.sender == message.sender
-            && crate::util::day_key(other.timestamp) == crate::util::day_key(message.timestamp)
+    let joins = |earlier: &Message, later: &Message| {
+        loose_picture(earlier)
+            && loose_picture(later)
+            && later.from_me == earlier.from_me
+            && later.sender == earlier.sender
+            && crate::util::day_key(later.timestamp) == crate::util::day_key(earlier.timestamp)
+            && later.timestamp.abs_diff(earlier.timestamp) <= LOOSE_ALBUM_GAP as u64
     };
-    let before = messages[..index]
-        .iter()
-        .rev()
-        .take_while(|m| joins(m))
-        .count();
-    let after = messages[index + 1..]
-        .iter()
-        .take_while(|m| joins(m))
-        .count();
-    let run = index - before..index + after + 1;
+    let mut start = index;
+    while let Some(earlier) = start.checked_sub(1).and_then(|before| messages.get(before)) {
+        if !joins(earlier, &messages[start]) {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = index + 1;
+    while let Some(later) = messages.get(end) {
+        if !joins(&messages[end - 1], later) {
+            break;
+        }
+        end += 1;
+    }
+    let run = start..end;
     (run.len() >= LOOSE_ALBUM_MIN).then_some(run)
 }
 
@@ -2953,7 +3019,16 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
         Content::Image { caption, .. } | Content::Video { caption, .. } => {
             200.0 + caption_rows(caption)
         }
-        Content::Document { caption, .. } => 70.0 + caption_rows(caption),
+        Content::Document {
+            file_name, caption, ..
+        } => {
+            // A long name takes a second line before it is cut.
+            let per_row = (attachment_name_width(bubble) / 7.5).max(1.0);
+            let name_rows = (file_name.chars().count() as f32 / per_row)
+                .ceil()
+                .clamp(1.0, ATTACHMENT_NAME_ROWS as f32);
+            70.0 + (name_rows - 1.0) * 19.0 + caption_rows(caption)
+        }
         Content::Sticker { .. } => 140.0,
         Content::Audio { .. } => 60.0,
         Content::DisappearingTimer { .. } => 0.0,
@@ -3622,7 +3697,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     if under > 0.0 {
                         ui.add_space(under);
                     }
-                    top_of_history(ui, &palette, &conversation, chat, &mut actions);
+                    top_of_history(ui, view.locale, &palette, &conversation, chat, &mut actions);
                     let mut previous: Option<&Message> = None;
                     let mut day_separator_top = f32::NEG_INFINITY;
                     // The pin notices still to place, in time order. Each one
@@ -4685,7 +4760,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             palette.overlay,
             palette.surface_hover,
             palette.text,
-            "Newest message",
+            crate::i18n::gettext(app.locale, "Newest message").as_ref(),
         )
         .clicked()
         {
@@ -4723,6 +4798,7 @@ fn floating_circle(ui: &egui::Ui, palette: &Palette, rect: Rect, hovered: bool) 
 /// Loading state above the oldest visible message.
 fn top_of_history(
     ui: &mut egui::Ui,
+    locale: crate::i18n::Locale,
     palette: &Palette,
     conversation: &Conversation,
     _chat: &Chat,
@@ -4742,7 +4818,7 @@ fn top_of_history(
                 theme::spinner(ui, 16.0, palette.accent);
                 theme::text(
                     ui,
-                    "Loading older messages from your phone…",
+                    crate::i18n::gettext(locale, "Loading older messages from your phone…"),
                     theme::regular(12.5),
                     palette.secondary,
                 );
@@ -4750,9 +4826,17 @@ fn top_of_history(
         } else if conversation.messages.is_empty() {
             ui.add_space(24.0);
             if conversation.fetching_phone {
-                widgets::chip(ui, palette, "Loading messages from your phone…");
+                widgets::chip(
+                    ui,
+                    palette,
+                    &crate::i18n::gettext(locale, "Loading messages from your phone…"),
+                );
             } else {
-                widgets::chip(ui, palette, "No messages here yet");
+                widgets::chip(
+                    ui,
+                    palette,
+                    &crate::i18n::gettext(locale, "No messages here yet"),
+                );
             }
         } else {
             ui.add_space(6.0);
@@ -5734,7 +5818,7 @@ fn speed_pill(
             egui::Role::Button,
             ui.is_enabled(),
             active,
-            format!("Playback speed {label}"),
+            crate::i18n::gettext(view.locale, "Playback speed {label}").replace("{label}", &label),
         )
     });
     theme::reveal_focus(&response);
@@ -5910,6 +5994,9 @@ fn bubble_frame(
     max_width: f32,
     actions: &mut Vec<Action>,
 ) -> egui::Response {
+    // What the contents ask for, to tell a click they took from one on the
+    // message itself.
+    let asked_before = actions.len();
     let palette = view.palette;
     let own = message.from_me;
     let fill = if bubbleless(&palette, message) {
@@ -5972,7 +6059,9 @@ fn bubble_frame(
             // Reserve the label's line now and paint it once the contents
             // are measured, at their start: an own bubble lays out from the
             // right, and its width is known only then.
-            let forwarded = message.forwarded.then(|| forwarded_label(ui, &palette));
+            let forwarded = message
+                .forwarded
+                .then(|| forwarded_label(ui, view.locale, &palette));
             // Cards share the bubble's settled width: at least CARD_WIDTH and
             // no more than the cap. Text spans that width and stays left-aligned.
             // Bubbles without cards use the natural text width.
@@ -5990,7 +6079,7 @@ fn bubble_frame(
             // An album's footer is its last member's, marks included.
             let starred = view.starred.is_some_and(|ids| ids.contains(&last.id));
             let pinned = view.pins.is_some_and(|ids| ids.contains(&last.id));
-            let reserve = footer_width(ui, last, starred, pinned);
+            let reserve = footer_width(ui, view.locale, last, starred, pinned);
             let settled = album
                 .map(|_| CARD_WIDTH.min(cap))
                 .or_else(|| settled_width(ui, view, message, cap));
@@ -6116,6 +6205,23 @@ fn bubble_frame(
     // Inner widgets own their clicks, so this fires only on the bubble's padding
     // and footer. Double-click on the body keeps selecting the word.
     reply_on_double_click(&bubble, message, actions);
+    // A click on the message makes it the list's current message, so the
+    // arrows go on from it (#892). Read from input, as the right-click is
+    // below, since the text inside owns its clicks; but a click that a
+    // quote, button or link inside acted on, or that landed on a menu over
+    // the message, is theirs. The ring still waits for the keyboard.
+    if actions.len() == asked_before
+        && let Some(pointer) = ui.input(|input| {
+            (input.pointer.primary_clicked() && input.modifiers.is_none())
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        && inner.response.rect.contains(pointer)
+        && ui.clip_rect().contains(pointer)
+        && ui.ctx().layer_id_at(pointer) == Some(ui.layer_id())
+    {
+        actions.push(Action::PointMessage(message.id.clone()));
+    }
 
     reaction_affordance(ui, view, message, &bubble, &tiles, actions);
     // Read right-click from input because inner widgets own their responses.
@@ -6481,7 +6587,7 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
     let last = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
     let starred = view.starred.is_some_and(|ids| ids.contains(&message.id));
     let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
-    let reserve = footer_width(ui, message, starred, pinned);
+    let reserve = footer_width(ui, view.locale, message, starred, pinned);
     Some(if last + 8.0 + reserve <= cap {
         widest.max(last + 8.0 + reserve)
     } else {
@@ -6554,7 +6660,7 @@ fn quote_block(
 ) {
     let palette = view.palette;
     let mine = quotes_me(view, quoted);
-    let who = quoted_sender_name(view, quoted, "You");
+    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
     let summary = markup::plain(
         &quoted.summary_in(view.locale),
         &quote_mentions(view, quoted),
@@ -6770,10 +6876,14 @@ const FORWARDED_HEIGHT: f32 = 15.0;
 /// Reserves the line for a forwarded message's label at the top of its
 /// bubble and returns that space with the laid-out word, for
 /// [`paint_forwarded_label`] once the bubble's contents are measured.
-fn forwarded_label(ui: &mut egui::Ui, palette: &Palette) -> (Rect, std::sync::Arc<egui::Galley>) {
+fn forwarded_label(
+    ui: &mut egui::Ui,
+    locale: crate::i18n::Locale,
+    palette: &Palette,
+) -> (Rect, std::sync::Arc<egui::Galley>) {
     let mut job = egui::text::LayoutJob::default();
     job.append(
-        "Forwarded",
+        &crate::i18n::gettext(locale, "Forwarded"),
         0.0,
         egui::TextFormat {
             font_id: theme::regular(12.5),
@@ -6786,7 +6896,13 @@ fn forwarded_label(ui: &mut egui::Ui, palette: &Palette) -> (Rect, std::sync::Ar
     let width = FORWARDED_ICON + FORWARDED_GAP + galley.size().x;
     let (reserved, response) =
         ui.allocate_exact_size(vec2(width, FORWARDED_HEIGHT), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Forwarded"));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Label,
+            true,
+            crate::i18n::gettext(locale, "Forwarded").as_ref(),
+        )
+    });
     // Sit closer to what follows than the bubble's usual spacing.
     ui.add_space(-1.0);
     (reserved, galley)
@@ -6845,12 +6961,22 @@ fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
 }
 
 /// Width of the message footer, including the room its marks take.
-fn footer_width(ui: &egui::Ui, message: &Message, starred: bool, pinned: bool) -> f32 {
+fn footer_width(
+    ui: &egui::Ui,
+    locale: crate::i18n::Locale,
+    message: &Message,
+    starred: bool,
+    pinned: bool,
+) -> f32 {
     let font = theme::regular(11.0);
     let time = clock_width(ui, message);
     let edited = if message.edited {
         ui.painter()
-            .layout_no_wrap("edited".to_owned(), font, Color32::WHITE)
+            .layout_no_wrap(
+                crate::i18n::gettext(locale, "edited").into_owned(),
+                font,
+                Color32::WHITE,
+            )
             .size()
             .x
             + 4.0
@@ -6859,7 +6985,11 @@ fn footer_width(ui: &egui::Ui, message: &Message, starred: bool, pinned: bool) -
     };
     let not_sent = if not_sent(message) {
         ui.painter()
-            .layout_no_wrap(NOT_SENT.to_owned(), theme::medium(11.0), Color32::WHITE)
+            .layout_no_wrap(
+                crate::i18n::gettext(locale, "Not sent").into_owned(),
+                theme::medium(11.0),
+                Color32::WHITE,
+            )
             .size()
             .x
             + 6.0
@@ -6949,8 +7079,11 @@ fn footer_over_picture(
         ui.painter()
             .layout_no_wrap(crate::util::clock(message.timestamp), font, Color32::WHITE);
     let failed = not_sent(message).then(|| {
-        ui.painter()
-            .layout_no_wrap(NOT_SENT.to_owned(), theme::medium(11.0), Color32::WHITE)
+        ui.painter().layout_no_wrap(
+            crate::i18n::gettext(view.locale, "Not sent").into_owned(),
+            theme::medium(11.0),
+            Color32::WHITE,
+        )
     });
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
     let marks =
@@ -7005,8 +7138,12 @@ fn footer_over_picture(
             ui.scope_id().with(("not-sent", &message.id)),
             Sense::hover(),
         );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT));
-        response.on_hover_text(NOT_SENT_HINT);
+        let hint = crate::i18n::gettext(
+            view.locale,
+            "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
+        response.on_hover_text(hint);
     }
     if pinned {
         x -= FOOTER_MARK_SLOT;
@@ -7105,15 +7242,21 @@ fn footer(
         palette.secondary,
     );
     let edited = message.edited.then(|| {
-        ui.painter()
-            .layout_no_wrap("edited".to_owned(), font, palette.dim)
+        ui.painter().layout_no_wrap(
+            crate::i18n::gettext(view.locale, "edited").into_owned(),
+            font,
+            palette.dim,
+        )
     });
     // A red dot alone does not say what went wrong or what to do. The word
     // uses the text colour: the danger red on an outgoing bubble is too faint
     // to read, and the red icon beside it already carries the alarm.
     let failed = not_sent(message).then(|| {
-        ui.painter()
-            .layout_no_wrap(NOT_SENT.to_owned(), theme::medium(11.0), palette.text)
+        ui.painter().layout_no_wrap(
+            crate::i18n::gettext(view.locale, "Not sent").into_owned(),
+            theme::medium(11.0),
+            palette.text,
+        )
     });
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
     let width = time.size().x
@@ -7188,8 +7331,12 @@ fn footer(
             ui.scope_id().with(("not-sent", &message.id)),
             Sense::hover(),
         );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT));
-        response.on_hover_text(NOT_SENT_HINT);
+        let hint = crate::i18n::gettext(
+            view.locale,
+            "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
+        response.on_hover_text(hint);
     }
     if starred {
         x -= FOOTER_MARK_SLOT;
@@ -7302,19 +7449,35 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                 .id_salt("reaction-summary")
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let own = own_reaction(message);
                         for (emoji, people) in &groups {
-                            widgets::rich_text(
-                                ui,
-                                &format!("{emoji} {}", people.len()),
-                                theme::regular(13.0),
-                                palette.text,
-                            );
+                            if summary_chip(ui, view, message, emoji, people.len(), own) {
+                                // Ours removes it, any other sends it, as
+                                // the menu's quick reactions do.
+                                actions.push(Action::React {
+                                    chat: view.chat.id.clone(),
+                                    message: message.id.clone(),
+                                    emoji: reaction_choice(own, emoji),
+                                });
+                                ui.close();
+                            }
                         }
                     });
                 });
             widgets::menu_separator(ui, &palette);
+            // Each row names its emoji only when the list mixes several: with
+            // one, the summary above already says it. The list takes the
+            // popup's width, so its scroll bar runs along the popup's edge
+            // rather than beside the longest name, and the emoji line up at
+            // the right, clear of the bar (#1270).
+            let mixed = groups.len() > 1;
+            let scroll = ui.spacing().scroll;
+            let bar_room = scroll.bar_width + scroll.bar_outer_margin;
+            let mut emoji_rects = Vec::new();
             egui::ScrollArea::vertical()
                 .max_height(300.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (emoji, people) in &groups {
                         for reaction in people {
@@ -7352,12 +7515,109 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 } else {
                                     theme::text(ui, who, theme::regular(13.0), palette.text);
                                 }
-                                widgets::rich_text(ui, emoji, theme::regular(16.0), palette.text);
+                                if mixed {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_space(bar_room);
+                                            let drawn = widgets::rich_text(
+                                                ui,
+                                                emoji,
+                                                theme::regular(16.0),
+                                                palette.text,
+                                            );
+                                            emoji_rects.push(drawn.rect);
+                                        },
+                                    );
+                                }
                             });
                         }
                     }
                 });
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    reaction_list_emoji_id(&message.chat, &message.id),
+                    emoji_rects,
+                )
+            });
         });
+}
+
+/// Where the reaction list drew each row's emoji, for layout tests.
+/// Stable id of an emoji's chip in a reaction list's summary, for tests.
+pub fn reaction_chip_id(chat: &str, message: &str, emoji: &str) -> egui::Id {
+    bubble_id(chat, message).with(("reaction-chip", emoji))
+}
+
+/// One emoji of a reaction list's summary with how many sent it, as a chip
+/// that reacts with the same emoji, or takes ours back when it is ours (then
+/// ringed in the accent). Returns whether it was clicked.
+fn summary_chip(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    emoji: &str,
+    count: usize,
+    own: Option<&str>,
+) -> bool {
+    let palette = view.palette;
+    let ours = own == Some(emoji);
+    let enabled = view.chat.can_send();
+    let line = widgets::line(
+        ui,
+        &format!("{emoji} {count}"),
+        theme::regular(13.0),
+        palette.text,
+        120.0,
+        1,
+    );
+    let (rect, _) = ui.allocate_exact_size(line.size() + vec2(16.0, 8.0), Sense::hover());
+    let response = ui.interact(
+        rect,
+        reaction_chip_id(&message.chat, &message.id, emoji),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let label = if ours {
+        crate::i18n::gettext(view.locale, "Remove your reaction").into_owned()
+    } else {
+        crate::i18n::gettext(view.locale, "React with {emoji}").replace("{emoji}", emoji)
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    // A chip past the summary's edge scrolls into view when it takes focus.
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
+    if ui.is_rect_visible(rect) {
+        let radius = rect.height() / 2.0;
+        if ours {
+            ui.painter()
+                .rect_filled(rect, radius, palette.surface_active);
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.5, palette.accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, radius, palette.surface_hover);
+        }
+        line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
+    }
+    if !enabled {
+        return false;
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+        .clicked()
+}
+
+pub fn reaction_list_emoji_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("reaction-list-emoji")
 }
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -7851,8 +8111,7 @@ fn context_menu(
         widgets::menu_separator(ui, &palette);
         for entry in entries {
             // Hover text is out of a screen reader's reach, so an unavailable
-            // entry says why in its name, translated; the hover text stays
-            // as the bubble shows it.
+            // entry says why in its name too: both read in this language.
             let accessible = match entry.hint {
                 Some(hint) if !entry.enabled => crate::a11y::fill(
                     &crate::i18n::gettext(view.locale, "{option}, unavailable: {reason}"),
@@ -7877,7 +8136,7 @@ fn context_menu(
             }
             let clicked = response.clicked();
             if let Some(hint) = entry.hint {
-                response.on_hover_text(hint.shown());
+                response.on_hover_text(hint.said(view.locale));
             }
             if clicked && let Some(action) = entry.action {
                 actions.push(action);
@@ -8011,15 +8270,17 @@ fn context_menu(
                         name: attachment_name(&message.content, path),
                     });
                 }
-                if let Some(folder) = path.parent()
-                    && widgets::menu_item(
-                        ui,
-                        &palette,
-                        Some(Icon::FileText),
-                        &crate::i18n::gettext(view.locale, "Show in folder"),
-                    )
-                {
-                    actions.push(Action::OpenFolder(folder.to_path_buf()));
+                if widgets::menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::FileText),
+                    &crate::i18n::gettext(view.locale, "Show in folder"),
+                ) {
+                    actions.push(Action::ShowFileInFolder {
+                        chat: chat.clone(),
+                        message: message.id.clone(),
+                        path: path.clone(),
+                    });
                 }
             }
             None => {
@@ -8633,10 +8894,11 @@ fn content(
                     return None;
                 }
             }
+            let fallback = crate::i18n::gettext(view.locale, "Interactive message");
             let body = if card.body.is_empty() {
-                "Interactive message"
+                fallback.as_ref()
             } else {
-                &card.body
+                card.body.as_str()
             };
             rich_body(
                 ui,
@@ -8924,7 +9186,7 @@ fn content(
                                 let (first, last) =
                                     crate::util::editor_names(name, first_name.as_deref());
                                 actions.push(Action::NewContact {
-                                    phone: account.clone(),
+                                    phone: format!("+{account}"),
                                     first,
                                     last,
                                     to_phone: None,
@@ -9021,7 +9283,7 @@ fn content(
                 |ui| {
                     theme::text(
                         ui,
-                        "This message was deleted",
+                        crate::i18n::gettext(view.locale, "This message was deleted"),
                         theme::regular(13.5),
                         palette.secondary,
                     );
@@ -9112,7 +9374,8 @@ fn content(
                 |ui| {
                     theme::text(
                         ui,
-                        format!("Unsupported: {what}"),
+                        crate::i18n::gettext(view.locale, "Unsupported: {what}")
+                            .replace("{what}", &crate::model::unsupported_kind(view.locale, what)),
                         theme::regular(13.5),
                         palette.secondary,
                     );
@@ -9248,6 +9511,7 @@ fn carousel(
                         Rect::from_center_size(pos2(x, visible.center().y), Vec2::splat(40.0));
                     let arrow = carousel_arrow(
                         ui,
+                        view.locale,
                         &view.palette,
                         rect,
                         id.with(("carousel-arrow", direction)),
@@ -9299,18 +9563,19 @@ fn carousel_row(message: &Message, index: usize, card: &crate::model::Interactiv
 
 fn carousel_arrow(
     ui: &mut egui::Ui,
+    locale: crate::i18n::Locale,
     palette: &Palette,
     rect: Rect,
     id: egui::Id,
     previous: bool,
 ) -> egui::Response {
     let label = if previous {
-        "Previous card"
+        crate::i18n::gettext(locale, "Previous card")
     } else {
-        "Next card"
+        crate::i18n::gettext(locale, "Next card")
     };
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref()));
     ui.ctx().data_mut(|data| data.insert_temp(id, rect));
     theme::reveal_focus(&response);
     if ui.is_rect_visible(rect) {
@@ -9447,14 +9712,11 @@ fn album_content(
         if theme::pill_button(
             ui,
             &view.palette,
-            &crate::i18n::gettext(
-                view.locale,
-                if downloading {
-                    "Downloading…"
-                } else {
-                    "Download all"
-                },
-            ),
+            &if downloading {
+                crate::i18n::gettext(view.locale, "Downloading…")
+            } else {
+                crate::i18n::gettext(view.locale, "Download all")
+            },
             !downloading,
         )
         .clicked()
@@ -9490,15 +9752,19 @@ fn album_tile(
     let media = message.content.media()?;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let kind = if matches!(message.content, Content::Image { .. }) {
-        "Photo"
+        crate::i18n::gettext(view.locale, "Photo")
     } else {
-        "Video"
+        crate::i18n::gettext(view.locale, "Video")
     };
     let state = match (&media.path, &media.state) {
-        (Some(_), _) => "Open".to_owned(),
-        (None, MediaState::Downloading) => "Downloading".to_owned(),
-        (None, MediaState::Failed(error)) => format!("Failed: {error}"),
-        (None, MediaState::Idle) => "Download".to_owned(),
+        (Some(_), _) => crate::i18n::gettext(view.locale, "Open").into_owned(),
+        (None, MediaState::Downloading) => {
+            crate::i18n::gettext(view.locale, "Downloading").into_owned()
+        }
+        (None, MediaState::Failed(error)) => {
+            crate::i18n::gettext(view.locale, "Failed: {error}").replace("{error}", error)
+        }
+        (None, MediaState::Idle) => crate::i18n::gettext(view.locale, "Download").into_owned(),
     };
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{kind}, {state}"))
@@ -9591,7 +9857,10 @@ fn album_tile(
     // Each member keeps its own failure: the others stay usable, and a click
     // on this one retries it.
     let response = if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(format!("{error} · Click to retry"))
+        response.on_hover_text(
+            crate::i18n::gettext(view.locale, "{error} · Click to retry.")
+                .replace("{error}", error),
+        )
     } else {
         response
     };
@@ -9666,12 +9935,16 @@ fn carousel_picture(
     let size = vec2(width, width * 0.56);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let label = match (&media.path, &media.state) {
-        (Some(_), _) => "Open card image",
-        (None, MediaState::Failed(_)) => "Retry card image download",
-        (None, MediaState::Downloading) => "Downloading card image",
-        (None, MediaState::Idle) => "Download card image",
+        (Some(_), _) => crate::i18n::gettext(view.locale, "Open card image"),
+        (None, MediaState::Failed(_)) => {
+            crate::i18n::gettext(view.locale, "Retry card image download")
+        }
+        (None, MediaState::Downloading) => {
+            crate::i18n::gettext(view.locale, "Downloading card image")
+        }
+        (None, MediaState::Idle) => crate::i18n::gettext(view.locale, "Download card image"),
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref()));
     // Tab can land on a card scrolled out of the carousel's viewport.
     theme::reveal_focus(&response);
     let visible = ui.is_rect_visible(rect);
@@ -9720,11 +9993,14 @@ fn carousel_picture(
                     .paint_at(ui, rect);
             } else if media.path.is_some() {
                 theme::paint_icon(ui, Icon::CircleAlert, rect, 24.0, view.palette.danger);
-                ui.painter().text(
-                    rect.center() + vec2(0.0, 24.0),
-                    Align2::CENTER_CENTER,
-                    "Could not display this picture. Click to open it.",
-                    theme::regular(11.5),
+                paint_tile_notice(
+                    ui,
+                    rect,
+                    rect.center().y + 24.0,
+                    crate::i18n::gettext(
+                        view.locale,
+                        "Could not display this picture. Click to open it.",
+                    ),
                     view.palette.secondary,
                 );
             }
@@ -9737,11 +10013,11 @@ fn carousel_picture(
                 MediaState::Downloading => theme::paint_spinner(ui, disc, 20.0, Color32::WHITE),
                 MediaState::Failed(_) => {
                     theme::paint_icon(ui, Icon::CircleAlert, disc, 20.0, Color32::WHITE);
-                    ui.painter().text(
-                        rect.center() + vec2(0.0, 34.0),
-                        Align2::CENTER_CENTER,
+                    paint_tile_notice(
+                        ui,
+                        rect,
+                        rect.center().y + 34.0,
                         crate::i18n::gettext(view.locale, "Download failed. Click to retry."),
-                        theme::regular(11.5),
                         Color32::WHITE,
                     );
                 }
@@ -9762,7 +10038,10 @@ fn carousel_picture(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let clicked = response.clicked();
     if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(format!("{error} · Click to retry"));
+        response.on_hover_text(
+            crate::i18n::gettext(view.locale, "{error} · Click to retry.")
+                .replace("{error}", error),
+        );
     }
     if let Some(path) = &media.path {
         if clicked {
@@ -9846,9 +10125,9 @@ fn interactive_reason(
     }
 }
 
-/// Why a card's button is unavailable. Each reason has its hover text and,
-/// in its own match arm, its translated words for a screen reader, so a new
-/// reason cannot go unspoken or untranslated.
+/// Why a card's button is unavailable. Each reason has its English words
+/// and, in its own match arm, their translation, so a new reason cannot go
+/// untranslated: the hover text and a screen reader both read the latter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ButtonBlocker {
     Sending,
@@ -9868,7 +10147,8 @@ impl ButtonBlocker {
         Self::Elsewhere,
     ];
 
-    /// As the bubble's hover text shows it.
+    /// Its English words, which a test checks every translation against.
+    #[cfg(test)]
     fn shown(self) -> &'static str {
         match self {
             Self::Sending => "Sending reply…",
@@ -9879,7 +10159,8 @@ impl ButtonBlocker {
         }
     }
 
-    /// As the keyboard menu speaks it, translated.
+    /// As the bubble's hover text shows it and the keyboard menu speaks it,
+    /// translated.
     fn said(self, locale: crate::i18n::Locale) -> String {
         use crate::i18n::gettext;
         match self {
@@ -10050,7 +10331,7 @@ fn interactive_buttons(
             );
         }
         if !enabled {
-            let reason = interactive_reason(view, message, button).shown();
+            let reason = interactive_reason(view, message, button).said(view.locale);
             response.on_hover_text(format!("{}\n{reason}", button.label));
         } else if let Some(url) = &button.url {
             if response
@@ -10084,7 +10365,7 @@ fn interactive_buttons(
         ui.add_space(6.0);
         widgets::rich_text(
             ui,
-            "More content in WhatsApp Web or on your phone",
+            &crate::i18n::gettext(view.locale, "More content in WhatsApp Web or on your phone"),
             theme::regular(12.0),
             palette.secondary,
         );
@@ -10305,7 +10586,7 @@ fn rich_body(
                     });
                     if message_clicked {
                         actions.push(Action::NewContact {
-                            phone: number.to_owned(),
+                            phone: phone.to_owned(),
                             first: String::new(),
                             last: String::new(),
                             to_phone: None,
@@ -10547,6 +10828,61 @@ fn location_card(
     });
 }
 
+/// Paints a picture over `rect` as a photo fills its tile: scaled to cover
+/// it and cut to the middle, never stretched to another shape. A video's
+/// poster can have another shape than the video it stands for (#1191).
+/// Until the picture has loaded and its shape is known, nothing is painted.
+fn paint_cover(ui: &egui::Ui, uri: String, rect: Rect, radius: f32) {
+    let image = egui::Image::new(uri);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
+    else {
+        return;
+    };
+    image
+        .uv(wallpaper::cover_uv(texture.size, rect.size()))
+        .fit_to_exact_size(rect.size())
+        .corner_radius(radius)
+        .paint_at(ui, rect);
+}
+
+/// Where a tile's notice is laid out: centred, wrapped to the tile less a
+/// margin on each side, so a narrow picture keeps it inside (#1191).
+fn tile_notice(
+    ui: &egui::Ui,
+    rect: Rect,
+    text: impl Into<String>,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        text.into(),
+        theme::regular(11.5),
+        color,
+        (rect.width() - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
+    );
+    job.halign = Align::Center;
+    ui.painter().layout_job(job)
+}
+
+/// The room a tile's notice keeps from each side of its tile.
+const TILE_NOTICE_MARGIN: f32 = 8.0;
+
+/// Paints a tile's notice with its first line centred on `line_middle`.
+fn paint_tile_notice(
+    ui: &egui::Ui,
+    rect: Rect,
+    line_middle: f32,
+    text: impl Into<String>,
+    color: Color32,
+) {
+    let galley = tile_notice(ui, rect, text, color);
+    let first = galley.rows.first().map_or(0.0, |row| row.height());
+    ui.painter().galley(
+        pos2(rect.center().x, line_middle - first / 2.0),
+        galley,
+        color,
+    );
+}
+
 pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[u8]) -> String {
     let uri = format!(
         "bytes://thumb-{}-{}",
@@ -10772,11 +11108,14 @@ fn picture(
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
                     theme::paint_icon(ui, Icon::CircleAlert, rect, 24.0, palette.danger);
-                    ui.painter().text(
-                        rect.center() + vec2(0.0, 24.0),
-                        Align2::CENTER_CENTER,
-                        "Could not display this picture. Click to open it.",
-                        theme::regular(11.5),
+                    paint_tile_notice(
+                        ui,
+                        rect,
+                        rect.center().y + 24.0,
+                        crate::i18n::gettext(
+                            view.locale,
+                            "Could not display this picture. Click to open it.",
+                        ),
                         palette.secondary,
                     );
                 }
@@ -10797,10 +11136,7 @@ fn picture(
             .map(|bytes| thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes));
         match thumbnail {
             Some(uri) => {
-                egui::Image::new(uri)
-                    .fit_to_exact_size(size)
-                    .corner_radius(radius)
-                    .paint_at(ui, rect);
+                paint_cover(ui, uri, rect, radius);
                 ui.painter()
                     .rect_filled(rect, radius, Color32::from_black_alpha(60));
             }
@@ -10825,11 +11161,11 @@ fn picture(
                 ui.painter()
                     .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
                 theme::paint_icon(ui, Icon::CircleAlert, disc, 22.0, palette.danger);
-                ui.painter().text(
-                    rect.center() + vec2(0.0, 34.0),
-                    Align2::CENTER_CENTER,
+                paint_tile_notice(
+                    ui,
+                    rect,
+                    rect.center().y + 34.0,
                     crate::i18n::gettext(view.locale, "Download failed. Click to retry."),
-                    theme::regular(11.5),
                     Color32::WHITE,
                 );
             }
@@ -10992,7 +11328,11 @@ fn video(
     // here, so its first frame stands in. Without either, it is a file card.
     let thumbnail = message.thumbnail.as_deref();
     if thumbnail.is_none() && media.path.is_none() {
-        let title = if gif { "GIF" } else { "Video" };
+        let title = if gif {
+            "GIF".to_owned()
+        } else {
+            crate::i18n::gettext(view.locale, "Video").into_owned()
+        };
         let mut detail = Vec::new();
         if let Some(seconds) = seconds {
             detail.push(crate::util::duration(seconds));
@@ -11004,7 +11344,7 @@ fn video(
             message,
             media,
             Icon::Video,
-            title,
+            &title,
             &detail.join(" · "),
             width,
             actions,
@@ -11072,10 +11412,7 @@ fn video(
                 (Some(thumbnail), _) => {
                     // Registering the poster decodes it, so it waits for the row to show.
                     let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
-                    egui::Image::new(uri)
-                        .fit_to_exact_size(size)
-                        .corner_radius(6.0)
-                        .paint_at(ui, rect);
+                    paint_cover(ui, uri, rect, 6.0);
                 }
                 (None, Some(path)) => {
                     ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
@@ -11619,6 +11956,15 @@ fn fit_within(size: Vec2, rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), size * scale)
 }
 
+/// Lines an attachment's name may take before it is cut.
+const ATTACHMENT_NAME_ROWS: usize = 2;
+
+/// The width of an attachment card's name in a card `card` points wide: what
+/// the icon, the action and the gaps between them leave.
+fn attachment_name_width(card: f32) -> f32 {
+    (card - 70.0).max(0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attachment(
     ui: &mut egui::Ui,
@@ -11632,13 +11978,27 @@ fn attachment(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
+    // Include margins in the settled row width.
+    let card = (width - 20.0).max(0.0);
+    // The name takes a second line before it is cut, so files whose long
+    // names share their start can be told apart; one still cut shows whole
+    // under the pointer.
+    let name = widgets::line(
+        ui,
+        title,
+        theme::medium(14.0),
+        palette.text,
+        attachment_name_width(card),
+        ATTACHMENT_NAME_ROWS,
+    );
+    let rows = name.galley.rows.len().max(1) as f32;
+    let taller = name.size().y * (rows - 1.0) / rows;
+    let cut = name.galley.elided;
     let response = Frame::new()
         .fill(palette.window.gamma_multiply(0.35))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            // Include margins in the settled row width.
-            let card = (width - 20.0).max(0.0);
             ui.set_width(card);
 
             let disc = |ui: &mut egui::Ui| {
@@ -11664,11 +12024,14 @@ fn attachment(
             let column = |ui: &mut egui::Ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    // Reserve 70 points for the icon, action, and gaps.
-                    ui.set_width((card - 70.0).max(0.0));
-                    widgets::rich_text(ui, title, theme::medium(14.0), palette.text);
+                    ui.set_width(attachment_name_width(card));
+                    let (_, rect) = ui.allocate_space(name.size());
+                    name.paint(ui, rect.min, palette.text);
                     let detail = match &media.state {
-                        MediaState::Failed(error) => format!("{error}. Click to retry."),
+                        MediaState::Failed(error) => {
+                            crate::i18n::gettext(view.locale, "{error}. Click to retry.")
+                                .replace("{error}", error)
+                        }
                         _ => detail.to_owned(),
                     };
                     theme::text(ui, detail, theme::regular(12.0), palette.secondary);
@@ -11676,7 +12039,7 @@ fn attachment(
             };
             // Fix the row left-to-right at the card width in own bubbles.
             ui.allocate_ui_with_layout(
-                vec2(card, 52.0),
+                vec2(card, 52.0 + taller),
                 Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     disc(ui);
@@ -11711,6 +12074,11 @@ fn attachment(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = if cut {
+        response.on_hover_text(title)
+    } else {
+        response
+    };
     if response.clicked() && !auto {
         match &media.path {
             Some(path) => actions.push(Action::OpenFile(path.clone())),
@@ -11809,7 +12177,7 @@ fn voice_player(
                         fill,
                         hover,
                         palette.accent,
-                        "Download",
+                        crate::i18n::gettext(view.locale, "Download").as_ref(),
                     )
                     .clicked()
                     {
@@ -11825,9 +12193,9 @@ fn voice_player(
                     State::Loading => waiting(ui, None),
                     State::Playing | State::Paused | State::Idle => {
                         let (icon, tooltip) = if status.state == State::Playing {
-                            (Icon::Pause, "Pause")
+                            (Icon::Pause, crate::i18n::gettext(view.locale, "Pause"))
                         } else {
-                            (Icon::Play, "Play")
+                            (Icon::Play, crate::i18n::gettext(view.locale, "Play"))
                         };
                         let response = theme::circle_button(
                             ui,
@@ -11836,7 +12204,7 @@ fn voice_player(
                             fill,
                             hover,
                             palette.accent,
-                            tooltip,
+                            &tooltip,
                         );
                         controls = controls.union(response.rect);
                         if response.clicked() {
@@ -11948,9 +12316,11 @@ fn voice_player(
                         .unwrap_or_else(|| crate::util::bytes(media.size)),
                 };
                 let (text, font) = match &media.state {
-                    MediaState::Failed(error) => {
-                        (format!("{error}. Click to retry."), theme::regular(11.5))
-                    }
+                    MediaState::Failed(error) => (
+                        crate::i18n::gettext(view.locale, "{error}. Click to retry.")
+                            .replace("{error}", error),
+                        theme::regular(11.5),
+                    ),
                     _ => (
                         shown,
                         theme::tabular(fastframe_fonts::Weight::Regular, 11.5),
@@ -12028,9 +12398,12 @@ fn voice_player(
                     ));
                 }
                 response.on_hover_text(if preparing {
-                    "Preparing playback speed"
+                    crate::i18n::gettext(view.locale, "Preparing playback speed")
                 } else {
-                    "Playback speed. Right-click for every speed."
+                    crate::i18n::gettext(
+                        view.locale,
+                        "Playback speed. Right-click for every speed.",
+                    )
                 });
             }
         },
@@ -12102,7 +12475,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
                 palette.surface,
                 palette.surface_hover,
                 palette.secondary,
-                "Discard",
+                crate::i18n::gettext(app.locale, "Discard").as_ref(),
             )
             .clicked()
             {
@@ -12149,7 +12522,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
                 palette.accent,
                 palette.accent_hover,
                 palette.on_accent,
-                "Send",
+                crate::i18n::gettext(app.locale, "Send").as_ref(),
             )
             .clicked()
             {
@@ -12308,6 +12681,27 @@ fn chat_of(chat: &ChatId) -> &str {
 
 #[cfg(test)]
 mod tests {
+    /// A participant named like a placeholder of the header's line goes in
+    /// as they are, whoever else is typing or recording.
+    #[test]
+    fn a_typing_name_that_reads_like_a_placeholder_goes_in_as_it_is() {
+        use super::{ChatActivity, group_activity_line};
+        let english = crate::i18n::Locale::English;
+        let line = |activity, names: &[&str]| group_activity_line(english, activity, names);
+        assert_eq!(
+            line(
+                ChatActivity::Typing,
+                &["Ada {last}", "Grace {names}", "{last} Hopper"]
+            ),
+            Some("Ada {last}, Grace {names} and {last} Hopper are typing…".into())
+        );
+        assert_eq!(
+            line(ChatActivity::RecordingAudio, &["Ada {name}"]),
+            Some("Ada {name} is recording audio…".into())
+        );
+        assert_eq!(line(ChatActivity::Typing, &[]), None);
+    }
+
     /// Glass buttons leave the name no room in a narrow header (#626).
     #[test]
     fn a_vibrant_header_folds_its_buttons_rather_than_cover_the_name() {
@@ -12783,6 +13177,43 @@ END:VCARD"
         }
         assert!(album_run(&messages, 0).is_none());
         assert_eq!(row_starts(&messages, false).len(), 5);
+    }
+
+    /// A pause between batches of loose pictures keeps them apart (#1068),
+    /// even when both batches fall on the same day.
+    #[test]
+    fn loose_pictures_split_when_the_sender_pauses() {
+        let base = 1_700_000_000;
+        let mut messages: Vec<_> = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ]
+        .iter()
+        .map(|id| album_picture(id, None, "alice"))
+        .collect();
+        for (message, offset) in messages.iter_mut().zip([0, 10, 20, 30, 600, 610, 620, 630]) {
+            message.timestamp = base + offset;
+        }
+        assert_eq!(album_run(&messages, 0).map(<[Message]>::len), Some(4));
+        assert_eq!(album_run(&messages, 4).map(<[Message]>::len), Some(4));
+        assert!(album_run(&messages, 3).is_none());
+        assert_eq!(row_starts(&messages, false), [0, 4]);
+        assert!(album_continues(&messages, 5));
+        assert!(!album_continues(&messages, 4));
+    }
+
+    /// A batch with no real pause stays one album, however slowly it arrives.
+    #[test]
+    fn loose_pictures_stay_together_without_a_pause() {
+        let base = 1_700_000_000;
+        let mut messages: Vec<_> = ["one", "two", "three", "four", "five"]
+            .iter()
+            .map(|id| album_picture(id, None, "alice"))
+            .collect();
+        for (index, message) in messages.iter_mut().enumerate() {
+            message.timestamp = base + index as i64 * (LOOSE_ALBUM_GAP - 1);
+        }
+        assert_eq!(album_run(&messages, 0).map(<[Message]>::len), Some(5));
+        assert_eq!(row_starts(&messages, false), [0]);
     }
 
     /// Checks that grouping never combines unrelated pictures or messages from different senders.
@@ -13272,9 +13703,9 @@ END:VCARD"
             |ui| {
                 let message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
                 clock = clock_width(ui, &message);
-                plain = footer_width(ui, &message, false, false);
-                pinned = footer_width(ui, &message, false, true);
-                both = footer_width(ui, &message, true, true);
+                plain = footer_width(ui, crate::i18n::Locale::default(), &message, false, false);
+                pinned = footer_width(ui, crate::i18n::Locale::default(), &message, false, true);
+                both = footer_width(ui, crate::i18n::Locale::default(), &message, true, true);
             },
         );
         output.textures_delta.clear();
@@ -13357,9 +13788,10 @@ END:VCARD"
                 let from_them = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
                 let from_me = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, true);
                 clock = clock_width(ui, &from_them);
-                incoming = footer_width(ui, &from_them, false, false);
-                starred = footer_width(ui, &from_them, true, false);
-                own = footer_width(ui, &from_me, false, false);
+                incoming =
+                    footer_width(ui, crate::i18n::Locale::default(), &from_them, false, false);
+                starred = footer_width(ui, crate::i18n::Locale::default(), &from_them, true, false);
+                own = footer_width(ui, crate::i18n::Locale::default(), &from_me, false, false);
             },
         );
         output.textures_delta.clear();
@@ -14025,12 +14457,26 @@ END:VCARD"
         };
         let mut widths = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            widths.push(footer_width(ui, &message, false, false));
+            widths.push(footer_width(
+                ui,
+                crate::i18n::Locale::default(),
+                &message,
+                false,
+                false,
+            ));
             message.status = Delivery::Failed;
-            widths.push(footer_width(ui, &message, false, false));
+            widths.push(footer_width(
+                ui,
+                crate::i18n::Locale::default(),
+                &message,
+                false,
+                false,
+            ));
             // Only our own messages can fail to send.
             message.from_me = false;
-            widths.push(footer_width(ui, &message, false, false) + 19.0);
+            widths.push(
+                footer_width(ui, crate::i18n::Locale::default(), &message, false, false) + 19.0,
+            );
         });
         output.textures_delta.clear();
         assert!(widths[1] > widths[0] + 30.0, "{widths:?}");
@@ -14044,6 +14490,28 @@ END:VCARD"
         assert!(!auto_download_allowed(&sticker, false, false));
         sticker.size = crate::model::ATTACHMENT_DOWNLOAD_LIMIT + 1;
         assert!(!auto_download_allowed(&sticker, true, false));
+    }
+
+    /// The transcript's guess at a document row's height grows by a line
+    /// for a name long enough to wrap, and never past the two lines a name
+    /// may take; a short name's guess is what it was.
+    #[test]
+    fn a_long_document_name_is_guessed_one_line_taller_at_most() {
+        let document = |name: &str| {
+            message(Content::Document {
+                media: media(None, None),
+                file_name: name.into(),
+                caption: None,
+                pages: None,
+            })
+        };
+        let height = |name: &str| estimated_height(&document(name), 900.0, false, 0);
+        let short = height("Notes.pdf");
+        assert_eq!(short, 40.0 + 70.0);
+        let start = "Winter 2027 price list, World of Toys ";
+        let long = height(&start.repeat(2));
+        assert_eq!(long, short + 19.0);
+        assert_eq!(height(&start.repeat(20)), long);
     }
 
     #[test]

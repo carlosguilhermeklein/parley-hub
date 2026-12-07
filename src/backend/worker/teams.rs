@@ -325,7 +325,10 @@ impl Worker {
                             caption,
                         });
                     }
-                    Err(error) => self.emit(Event::Error(format!("Not sent: {error}"))),
+                    Err(error) => self.emit(Event::Error(
+                        crate::i18n::gettext(self.locale, "Not sent: {error}")
+                            .replace("{error}", &error),
+                    )),
                 }
             }
             Command::Download {
@@ -366,7 +369,7 @@ impl Worker {
             Command::TeamsPanels => {
                 self.ask_teams(Out::Panels);
             }
-            Command::FetchAvatar { id, full } => {
+            Command::FetchAvatar { id, full, .. } => {
                 let path = self.avatar_file(&id, full);
                 // A one-to-one chat shows the other person's photo.
                 let me = self.me();
@@ -399,7 +402,11 @@ impl Worker {
                 }
                 None if emoji.is_empty() => {}
                 None => self.emit(Event::Error(
-                    "Teams takes 👍 ❤️ 😂 😮 😢 and 😡 as reactions.".to_owned(),
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Teams takes 👍 ❤️ 😂 😮 😢 and 😡 as reactions.",
+                    )
+                    .into_owned(),
                 )),
             },
             Command::EditText { chat, id, text, .. } => {
@@ -428,10 +435,13 @@ impl Worker {
                 to_chats,
             } => {
                 if to_chats.len() > crate::model::FORWARD_LIMIT {
-                    self.emit(Event::Error(format!(
-                        "Messages can be forwarded to up to {} chats at once",
-                        crate::model::FORWARD_LIMIT
-                    )));
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Messages can be forwarded to up to {limit} chats at once",
+                        )
+                        .replace("{limit}", &crate::model::FORWARD_LIMIT.to_string()),
+                    ));
                 } else {
                     let cache = self.dirs.media_cache_dir();
                     for to_chat in to_chats {
@@ -657,7 +667,10 @@ impl Worker {
                     None,
                     None,
                 ),
-                Err(error) => self.emit(Event::Error(format!("Message not sent: {error}"))),
+                Err(error) => self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Message not sent: {error}")
+                        .replace("{error}", &error),
+                )),
             },
             Incoming::Avatar { id, path } => self.emit(Event::Avatar {
                 id,
@@ -725,7 +738,11 @@ impl Worker {
                         None,
                     );
                 }
-                Err(error) => self.emit(Event::Error(format!("{name} not sent: {error}"))),
+                Err(error) => self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "{name} not sent: {error}")
+                        .replace("{name}", &name)
+                        .replace("{error}", &error),
+                )),
             },
         }
     }
