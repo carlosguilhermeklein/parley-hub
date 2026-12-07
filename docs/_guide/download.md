@@ -74,6 +74,20 @@ decrypts. The module reads those files when it activates:
 programs.zapfast.secretFiles.proxy = config.sops.secrets.zapfast-proxy.path;
 ```
 
+On Debian, Ubuntu, Fedora, openSUSE and Arch, one command adds {{ app }}'s
+signed package repository at `pkgs.plenty.is` and installs it, so it updates
+with the rest of your system:
+
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+It asks for your password through `sudo`. To see the commands first without
+running any, add `-s -- --dry-run` after `sh`. On a Mac it installs the
+Homebrew cask.
+
+To install one release by hand instead, take its package below.
+
 On Debian, Ubuntu and their derivatives, install the `.deb`; apt fetches
 the libraries it needs:
 
@@ -104,8 +118,8 @@ sudo zypper install ./{{ name }}-{{ v }}-1.x86_64.rpm # on openSUSE
 - [{{ name }}-{{ v }}-1.x86_64.rpm]({{ base }}/{{ name }}-{{ v }}-1.x86_64.rpm)
 - [{{ name }}-{{ v }}-1.aarch64.rpm]({{ base }}/{{ name }}-{{ v }}-1.aarch64.rpm)
 
-These packages do not add a repository yet, so {{ app }} tells you when a
-release is out and you install the new package the same way.
+A package installed by hand does not add the repository, so {{ app }} tells
+you when a release is out and you install the new package the same way.
 
 On any distribution with [Flatpak](https://flatpak.org), install the bundle.
 It runs in Flatpak's sandbox: it reaches the network, sound, your devices
@@ -158,6 +172,16 @@ If you use [Homebrew](https://brew.sh), you can install it with:
 brew install --cask crmne/tap/zapfast
 ```
 
+For an existing Homebrew installation, quit {{ app }} and update it with:
+
+```sh
+brew update
+brew upgrade --cask crmne/tap/zapfast
+```
+
+Open {{ app }} again after the upgrade. Homebrew installations update through
+Homebrew rather than the [in-app updater](/settings-and-files/#updates).
+
 The app is signed with Developer ID and notarized by Apple. The DMG includes
 a validated notarization ticket.
 
@@ -172,6 +196,10 @@ or aarch64 for Windows on ARM:
 
 - [{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi)
 - [{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi)
+
+Double-click the downloaded `.msi` to install {{ app }}. Installation may
+finish without a setup wizard or a completion message. To open {{ app }},
+search for it in the Windows Start menu and select it.
 
 If you installed {{ app }} with the older setup program (`-setup.exe`), 0.20.0
 and later move to the package through their own updates. On 0.19.0 or earlier,

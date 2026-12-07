@@ -25,9 +25,9 @@ use crate::theme::{self, Palette};
 
 /// The notice a failed attachment download shows, in the chat bubble and in
 /// the viewer alike: an expired file has a name of its own.
-fn download_notice(error: String) -> String {
+fn download_notice(locale: crate::i18n::Locale, error: String) -> String {
     if error.contains("403") || error.contains("404") {
-        "No longer available on WhatsApp's servers".to_owned()
+        crate::i18n::gettext(locale, "No longer available on WhatsApp's servers").into_owned()
     } else {
         error
     }
@@ -624,6 +624,8 @@ pub struct App {
     pub dropping: bool,
     /// Where the Ctrl/Cmd+V shortcut stands across frames.
     paste_keys: PasteKeys,
+    /// The paste the composer menu queued, and the draft that asked for it.
+    pending_paste: Option<PendingPaste>,
     /// Open emoji, GIF, or sticker picker tab.
     pub picker: Option<PickerTab>,
     /// Picker anchor at the composer button.
@@ -966,6 +968,8 @@ pub struct App {
     tray_badge: u32,
     /// A new window asks for the focus with its first frame.
     wants_focus: bool,
+    /// A new window that should open maximized and has not shown it yet.
+    pending_maximize: Option<PendingMaximize>,
     /// When the wheel last switched account.
     account_wheeled: Option<Instant>,
     /// When the panel's light or dark style was last read.
@@ -988,6 +992,9 @@ pub struct App {
     /// Whether the tray menu offers "Lock ZapFast": whether an app lock
     /// password was set when it last changed.
     tray_lockable: bool,
+    /// The language the tray menu was last said in. When the interface's
+    /// language moves away from it, `App::sync_tray` says the menu again.
+    tray_locale: crate::i18n::Locale,
     /// Whether the app is running without a window.
     pub window_hidden: bool,
     /// Whether window close should keep the process running.
@@ -1012,8 +1019,12 @@ pub struct App {
     reopen: bool,
     /// Requests received from later launches.
     control_commands: Option<std::sync::Arc<std::sync::Mutex<Vec<ControlCommand>>>>,
-    /// Chats and messages from clicked notifications.
-    notification_opens: std::sync::Arc<std::sync::Mutex<Vec<crate::notify::NotificationTarget>>>,
+    /// Chats and messages from clicked notifications, with their tokens.
+    notification_opens: std::sync::Arc<std::sync::Mutex<Vec<crate::notify::Click>>>,
+    /// The activation token of the latest clicked notification, kept for the
+    /// window made to answer it (`take_window_activation`). A `Cell`, since
+    /// the shell lends the app out only by reference before that window.
+    window_activation: std::cell::Cell<Option<crate::notify::ActivationToken>>,
     notifications: crate::notify::Notifications,
     /// Unread count on the taskbar icon, where the desktop reads it. `None`
     /// for demo and test runs, which must not touch the real taskbar.
@@ -1367,8 +1378,10 @@ fn tray_action(event: fastframe_tray::Event, window_hidden: bool) -> Option<Acti
 /// the menu never name a chat, so they are safe while locked.
 ///
 /// "Lock ZapFast" is always in the menu, hidden without a password;
-/// `App::sync_tray` shows or hides it as the password is set or removed.
-fn tray_config(lockable: bool) -> fastframe_tray::Config {
+/// `App::sync_tray` shows or hides it as the password is set or removed, and
+/// says the menu in the interface's language.
+fn tray_config(lockable: bool, locale: crate::i18n::Locale) -> fastframe_tray::Config {
+    use crate::i18n::gettext;
     use fastframe_tray::MenuItem;
     fastframe_tray::Config {
         id: "parley-hub",
@@ -1379,10 +1392,10 @@ fn tray_config(lockable: bool) -> fastframe_tray::Config {
         // installed icon's name would draw instead.
         themed_icon: false,
         menu: vec![
-            MenuItem::action(TRAY_SHOW, "Show or hide ZapFast"),
-            MenuItem::action(TRAY_LOCK, "Lock ZapFast").visible(lockable),
+            MenuItem::action(TRAY_SHOW, gettext(locale, "Show or hide ZapFast")),
+            MenuItem::action(TRAY_LOCK, gettext(locale, "Lock ZapFast")).visible(lockable),
             MenuItem::Separator,
-            MenuItem::action(TRAY_QUIT, "Quit"),
+            MenuItem::action(TRAY_QUIT, gettext(locale, "Quit")),
         ],
     }
 }
@@ -1686,6 +1699,7 @@ impl App {
             sweep: None,
             dropping: false,
             paste_keys: PasteKeys::default(),
+            pending_paste: None,
             picker: None,
             picker_anchor: None,
             picker_search: String::new(),
@@ -1838,6 +1852,7 @@ impl App {
             dock: None,
             tray_badge: 0,
             wants_focus: false,
+            pending_maximize: None,
             account_wheeled: None,
             tray_colour_checked: None,
             power: fastframe_power::Power::fixed(Default::default()),
@@ -1848,6 +1863,7 @@ impl App {
             #[cfg(test)]
             test_raised: false,
             tray_lockable,
+            tray_locale: locale,
             window_hidden: false,
             hide_intent: false,
             wants_show: false,
@@ -1859,6 +1875,7 @@ impl App {
             reopen: false,
             control_commands: None,
             notification_opens: Default::default(),
+            window_activation: Default::default(),
             notifications: Default::default(),
             badge: None,
             app_lock,
@@ -1876,6 +1893,17 @@ impl App {
 
     pub fn account(&self) -> &Account {
         &self.accounts[self.active]
+    }
+
+    /// The region of the account's own number, whose dialling conventions
+    /// read a number typed or clicked without a country code. `None` when
+    /// the account is not linked or is known only by a privacy id.
+    pub fn home_region(&self) -> Option<phonenumber::country::Id> {
+        self.account()
+            .me
+            .as_deref()
+            .and_then(crate::model::phone_of)
+            .and_then(crate::util::home_region)
     }
 
     pub fn account_mut(&mut self) -> &mut Account {
@@ -2183,7 +2211,10 @@ impl App {
                 teams: kind == NewAccount::Teams,
                 ..crate::settings::AccountSettings::default()
             };
-            if let Err(error) = dirs.ensure().and_then(|()| settings.save(&dirs.settings_file())) {
+            if let Err(error) = dirs
+                .ensure()
+                .and_then(|()| settings.save(&dirs.settings_file()))
+            {
                 self.toast_error(format!("Could not add an account: {error}"));
                 return;
             }
@@ -2196,7 +2227,10 @@ impl App {
             match Account::detached(&self.dirs, id, crate::settings::AccountSettings::default()) {
                 Ok((account, _)) => account,
                 Err(error) => {
-                    self.toast_error(format!("Could not add an account: {error}"));
+                    self.toast_error(
+                        crate::i18n::gettext(self.locale, "Could not add an account: {error}")
+                            .replace("{error}", &error.to_string()),
+                    );
                     return;
                 }
             }
@@ -2204,7 +2238,10 @@ impl App {
             match Account::spawn(&self.dirs, id, &self.settings, &self.waker) {
                 Ok(account) => account,
                 Err(error) => {
-                    self.toast_error(format!("Could not add an account: {error}"));
+                    self.toast_error(
+                        crate::i18n::gettext(self.locale, "Could not add an account: {error}")
+                            .replace("{error}", &error.to_string()),
+                    );
                     return;
                 }
             }
@@ -2480,7 +2517,10 @@ impl App {
         }
         let waker = self.waker.clone();
         self.tray =
-            fastframe_tray::Tray::spawn(tray_config(self.tray_lockable), move || waker.wake());
+            fastframe_tray::Tray::spawn(tray_config(self.tray_lockable, self.locale), move || {
+                waker.wake()
+            });
+        self.tray_locale = self.locale;
         // No session bus, say: asked again only if the setting is turned
         // back on, not on every frame.
         self.tray_failed = self.tray.is_none();
@@ -2489,8 +2529,9 @@ impl App {
     }
 
     /// Offers "Lock ZapFast" in the tray exactly while an app lock password
-    /// is set, so setting or removing one changes the menu at once, and
-    /// makes the item when the setting that wants it is turned on.
+    /// is set, so setting or removing one changes the menu at once, says the
+    /// menu again when the interface's language changes, and makes the item
+    /// when the setting that wants it is turned on.
     fn sync_tray(&mut self) {
         if self.tray.is_none() {
             self.spawn_tray_if_wanted();
@@ -2508,6 +2549,18 @@ impl App {
                 tray.set_visible(TRAY_LOCK, lockable);
             }
         }
+        let locale = self.locale;
+        if self.tray_locale != locale
+            && let Some(tray) = &mut self.tray
+        {
+            tray.set_label(
+                TRAY_SHOW,
+                crate::i18n::gettext(locale, "Show or hide Parley Hub"),
+            );
+            tray.set_label(TRAY_LOCK, crate::i18n::gettext(locale, "Lock ZapFast"));
+            tray.set_label(TRAY_QUIT, crate::i18n::gettext(locale, "Quit"));
+        }
+        self.tray_locale = locale;
         self.sync_tray_colour(Instant::now());
         // The same count as the taskbar's; a new icon only when it shows.
         let count = self.unread_chat_count_everywhere();
@@ -2601,15 +2654,19 @@ impl App {
 
     /// Opens the messages announced by clicked notifications, creating a
     /// window when needed. The click carries the message, so the reader lands
-    /// on what the notification showed, not on the end of the chat.
+    /// on what the notification showed, not on the end of the chat, and the
+    /// activation token for the window that comes up (the latest click's).
     fn handle_notification_opens(&mut self) {
-        let opened: Vec<crate::notify::NotificationTarget> = std::mem::take(
+        let opened: Vec<crate::notify::Click> = std::mem::take(
             &mut *self
                 .notification_opens
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()),
         );
-        for target in opened {
+        for crate::notify::Click { target, activation } in opened {
+            if activation.is_some() {
+                self.window_activation.set(activation);
+            }
             // Behind the app lock nothing changes yet: the message, with its
             // account, opens once unlocked.
             if self.app_lock.is_locked() {
@@ -2630,6 +2687,12 @@ impl App {
             }
             self.actions.push(Action::ShowWindow);
         }
+    }
+
+    /// The activation token for the window about to be made, once: the
+    /// token of the notification click that asked for it, if any.
+    pub fn take_window_activation(&self) -> Option<crate::notify::ActivationToken> {
+        self.window_activation.take()
     }
 
     fn clear_chat_notifications(&mut self, chat: &str) {
@@ -2694,6 +2757,7 @@ impl App {
             .has_several_accounts()
             .then(|| self.account().display_label(self.locale));
         let (title, body) = crate::notify::lines(
+            self.locale,
             &name,
             is_group,
             &sender,
@@ -2711,6 +2775,7 @@ impl App {
         let waker = self.waker.clone();
         let sound = notification_sound(&self.settings, chat_sound, is_group, for_us);
         self.notifications.show(
+            self.locale,
             title,
             body,
             picture,
@@ -2746,6 +2811,7 @@ impl App {
         let sound = notification_sound(&self.settings, None, is_group, false);
         let waker = self.waker.clone();
         self.notifications.show(
+            self.locale,
             title,
             body,
             None,
@@ -2828,6 +2894,10 @@ impl App {
         // A window is here, so a hidden start's wait for a panel is over.
         self.tray_wait = None;
         self.wants_focus = true;
+        // egui reads macOS's maximized state only at creation, where the
+        // builder's request is enough.
+        self.pending_maximize = (!cfg!(target_os = "macos") && self.settings.window_maximized)
+            .then(|| PendingMaximize::new(Instant::now()));
         // Register transcript copy formatting once per egui context.
         ctx.add_plugin(crate::transcript::CopyAnnotator {
             rows: std::sync::Arc::clone(&self.copy_rows),
@@ -2877,7 +2947,7 @@ impl App {
         // the tray installs one when it makes its item on the first window.
         // Ours hands the tray its own events (#215).
         #[cfg(target_os = "macos")]
-        crate::macos::attach(ctx);
+        crate::macos::attach(ctx, self.locale);
         // The Dock first: on the first window the tray's item takes the
         // Dock's clicks over, and both are read.
         if let Some(dock) = &mut self.dock {
@@ -3163,7 +3233,7 @@ impl App {
 
     pub fn display_name_or(&self, id: &str, hint: Option<&str>) -> String {
         if self.me.as_deref() == Some(id) {
-            return "You".to_owned();
+            return crate::i18n::gettext(self.locale, "You").into_owned();
         }
         self.person_name(id, hint)
     }
@@ -3178,7 +3248,7 @@ impl App {
                 .me_name
                 .clone()
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "You".to_owned());
+                .unwrap_or_else(|| crate::i18n::gettext(self.locale, "You").into_owned());
         }
         self.person_name(id, None)
     }
@@ -3190,7 +3260,7 @@ impl App {
         {
             let participants = self.participant_names(chat);
             return if participants.is_empty() {
-                "Group".to_owned()
+                crate::i18n::gettext(self.locale, "Group").into_owned()
             } else {
                 participants
             };
@@ -3416,7 +3486,11 @@ impl App {
         }
         match phone {
             Some(digits) => crate::util::phone(digits),
-            None => "Unknown".to_owned(),
+            // A bot whose profile has not named it yet (#1243).
+            None if crate::model::is_bot(id) => {
+                crate::i18n::gettext(self.locale, "AI assistant").into_owned()
+            }
+            None => crate::i18n::gettext(self.locale, "Unknown").into_owned(),
         }
     }
 
@@ -3491,6 +3565,8 @@ impl App {
     /// Group members sorted by name, then phone number, with our id last.
     pub fn participant_list(&self, chat: &Chat) -> Vec<(String, String)> {
         let me = self.me.as_deref();
+        // A number without a name is told by the name this language gives it.
+        let unknown = crate::i18n::gettext(self.locale, "Unknown");
         let mut named = Vec::new();
         let mut numbers = Vec::new();
         for id in chat
@@ -3499,7 +3575,7 @@ impl App {
             .filter(|id| Some(id.as_str()) != me)
         {
             let name = self.display_name(id);
-            if name.starts_with('+') || name == "Unknown" {
+            if name.starts_with('+') || name == unknown {
                 numbers.push((id.clone(), name));
             } else {
                 named.push((id.clone(), name));
@@ -3511,7 +3587,10 @@ impl App {
         if let Some(me) = me
             && chat.participants.iter().any(|id| id == me)
         {
-            named.push((me.to_owned(), "You".to_owned()));
+            named.push((
+                me.to_owned(),
+                crate::i18n::gettext(self.locale, "You").into_owned(),
+            ));
         }
         named
     }
@@ -3561,6 +3640,8 @@ impl App {
 
     pub fn participant_names(&self, chat: &Chat) -> String {
         let me = self.me.as_deref();
+        // A number without a name is told by the name this language gives it.
+        let unknown = crate::i18n::gettext(self.locale, "Unknown");
         let mut names = Vec::new();
         let mut numbers = Vec::new();
         let mut seen = HashSet::new();
@@ -3570,7 +3651,7 @@ impl App {
             .filter(|id| Some(id.as_str()) != me && seen.insert(id.as_str()))
         {
             let name = self.display_name(id);
-            if name.starts_with('+') || name == "Unknown" {
+            if name.starts_with('+') || name == unknown {
                 numbers.push(name);
             } else {
                 names.push(self.short_name(id, name.trim_start_matches('~')).to_owned());
@@ -3597,7 +3678,7 @@ impl App {
         numbers.sort();
         counted.extend(numbers);
         if chat.participants.iter().any(|id| Some(id.as_str()) == me) {
-            counted.push("You".to_owned());
+            counted.push(crate::i18n::gettext(self.locale, "You").into_owned());
         }
         counted.join(", ")
     }
@@ -3829,6 +3910,7 @@ impl App {
             self.backend.send(Command::FetchAvatar {
                 id: id.to_owned(),
                 full: true,
+                force: false,
             });
         }
         None
@@ -4169,6 +4251,7 @@ impl App {
                     && self
                         .image_preview
                         .as_ref()
+                        .filter(|preview| !preview.stands_alone())
                         .map(PreviewState::chat)
                         .is_some_and(|id| {
                             self.chat(id)
@@ -4392,7 +4475,12 @@ impl App {
             Event::PollCreated { chat, error } => {
                 self.poll_creating = false;
                 if let Some(error) = error {
-                    self.toast_error(crate::blocking::localize_error(self.locale, error));
+                    // The worker sends a draft's refusal back as its text.
+                    let error = match crate::model::PollRefusal::of_text(self.locale, &error) {
+                        Some(said) => said.into_owned(),
+                        None => crate::blocking::localize_error(self.locale, error),
+                    };
+                    self.toast_error(error);
                 } else if live && self.dialog == Some(Dialog::CreatePoll(chat)) {
                     self.dialog = None;
                     self.poll_draft = Default::default();
@@ -4793,7 +4881,7 @@ impl App {
             }
             Event::Syncing(syncing) => {
                 if self.syncing && !syncing {
-                    self.toast("History loaded");
+                    self.toast(crate::i18n::gettext(self.locale, "History loaded"));
                 }
                 if live && !self.syncing && syncing {
                     self.announcer.say(
@@ -4928,9 +5016,10 @@ impl App {
                                 self.dialog = None;
                             }
                             if pending {
-                                self.toast(
+                                self.toast(crate::i18n::gettext(
+                                    self.locale,
                                     "Request sent. An admin must approve it before you join.",
-                                );
+                                ));
                             } else if live {
                                 self.actions.push(Action::OpenChat(id));
                             }
@@ -5149,7 +5238,10 @@ impl App {
                     published_at: None,
                 };
                 if self.update.as_ref() != Some(&notice) {
-                    self.toast(format!("Parley Hub {} is available", notice.version));
+                    self.toast(
+                        crate::i18n::gettext(self.locale, "ZapFast {} is available")
+                            .replace("{}", &notice.version),
+                    );
                 }
                 self.update = Some(notice);
             }
@@ -5198,6 +5290,10 @@ impl App {
                 // accepts a static key, so unknown errors stay as the worker
                 // wrote them.
                 let shown = match message.as_str() {
+                    "This file is no longer on this computer. Download it again." => crate::i18n::gettext(
+                        self.locale,
+                        "This file is no longer on this computer. Download it again.",
+                    ).into_owned(),
                     "This chat already has three pinned messages" => crate::i18n::gettext(
                         self.locale,
                         "This chat already has three pinned messages",
@@ -5280,6 +5376,7 @@ impl App {
                         name
                     };
                     self.notifications.show(
+                        self.locale,
                         title,
                         text,
                         picture,
@@ -5432,7 +5529,7 @@ impl App {
                 if (live && self.announced_offline)
                     || matches!(self.link, LinkStatus::Disconnected { .. })
                 {
-                    self.toast("Back online");
+                    self.toast(crate::i18n::gettext(self.locale, "Back online"));
                 }
                 if live {
                     self.announced_offline = false;
@@ -5509,7 +5606,10 @@ impl App {
                 if !self.any_linked() {
                     self.forget_app_lock();
                 }
-                self.toast_error("This device was unlinked from your phone");
+                self.toast_error(crate::i18n::gettext(
+                    self.locale,
+                    "This device was unlinked from your phone",
+                ));
                 return;
             }
             LinkStatus::Failed(message) => self.toast_error(message.clone()),
@@ -5763,6 +5863,7 @@ impl App {
             self.reset_info_media();
             self.info_members = None;
             self.info_invite = None;
+            self.revalidate_avatar(&chat, true, Instant::now());
             self.info = Some(InfoPanel {
                 chat,
                 view: InfoView::Overview,
@@ -5789,6 +5890,16 @@ impl App {
     }
 
     fn close_info(&mut self) {
+        // A profile picture was opened from the panel, and goes with it: a
+        // locked chat's picture is not left on screen once its panel may no
+        // longer show.
+        if self
+            .image_preview
+            .as_ref()
+            .is_some_and(PreviewState::stands_alone)
+        {
+            self.image_preview = None;
+        }
         self.info = None;
         self.reset_info_media();
         self.info_members = None;
@@ -6223,6 +6334,8 @@ impl App {
         card: Option<usize>,
         result: Result<PathBuf, String>,
     ) {
+        // Taken before the message's media is borrowed for the rest.
+        let locale = self.locale;
         if card.is_none()
             && let Some(progress) = self.download_progress.get_mut(chat)
         {
@@ -6273,7 +6386,7 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        self.toast_error(download_notice(error.clone()));
+                        self.toast_error(download_notice(self.locale, error.clone()));
                     }
                 }
             }
@@ -6325,7 +6438,7 @@ impl App {
                 Err(error) => {
                     self.viewer_media_state.insert(
                         id.to_owned(),
-                        MediaState::Failed(download_notice(error.clone())),
+                        MediaState::Failed(download_notice(self.locale, error.clone())),
                     );
                 }
             }
@@ -6370,7 +6483,7 @@ impl App {
                 }
                 Err(error) => {
                     log::warn!("attachment download failed; details are shown in the bubble");
-                    media.state = MediaState::Failed(download_notice(error));
+                    media.state = MediaState::Failed(download_notice(locale, error));
                     Err(())
                 }
             }
@@ -6685,6 +6798,9 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         self.set_open_chat(Some(id.clone()));
+        // A picture changed on the phone shows without waiting out the
+        // worker's cache, which holds one for a day (#1062).
+        self.revalidate_avatar(&id, false, Instant::now());
         // The Calls tab keeps its history beside the chat; every other page
         // gives way to the chat list.
         if self.page != Page::Calls {
@@ -7148,7 +7264,7 @@ impl App {
 
     fn stage_all(&mut self, items: impl IntoIterator<Item = Pending>) {
         if self.open_chat.is_none() {
-            self.toast_error("Open a chat first");
+            self.toast_error(crate::i18n::gettext(self.locale, "Open a chat first"));
             return;
         }
         for item in items {
@@ -7307,17 +7423,22 @@ impl App {
     #[allow(dead_code)]
     fn send_files(&mut self, paths: Vec<PathBuf>) {
         let Some(chat) = self.open_chat.clone() else {
-            self.toast_error("Open a chat first");
+            self.toast_error(crate::i18n::gettext(self.locale, "Open a chat first"));
             return;
         };
         if paths.is_empty() {
             return;
         }
-        self.toast(format!(
-            "Sending {} file{}…",
-            paths.len(),
-            if paths.len() == 1 { "" } else { "s" }
-        ));
+        // The count takes this language's own plural form.
+        self.toast(
+            crate::i18n::ngettext(
+                self.locale,
+                "Sending {} file…",
+                "Sending {} files…",
+                paths.len() as u32,
+            )
+            .replace("{}", &paths.len().to_string()),
+        );
         self.backend.send(Command::SendFiles {
             chat,
             paths,
@@ -7490,7 +7611,25 @@ impl App {
     /// Remembers the window's size, position and maximized state in the
     /// settings, in logical pixels, so a window saved while zoomed opens at
     /// the same size; see [`fastframe_shell::window::Geometry`].
+    ///
+    /// A new window that should open maximized is asked again once it is on
+    /// screen, and its state is folded in only once it shows it (#1206).
     fn sync_window_state(&mut self, ctx: &egui::Context) {
+        if let Some(pending) = &mut self.pending_maximize {
+            let maximized = ctx.input(|input| input.viewport().maximized);
+            match pending.step(maximized, ctx.cumulative_frame_nr() > 0, Instant::now()) {
+                MaximizeStep::Done => self.pending_maximize = None,
+                MaximizeStep::Ask => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                    ctx.request_repaint_after(PendingMaximize::RETRY);
+                    return;
+                }
+                MaximizeStep::Wait(wait) => {
+                    ctx.request_repaint_after(wait);
+                    return;
+                }
+            }
+        }
         let mut geometry = self.settings.window_geometry();
         if geometry.remember(ctx) {
             self.settings.set_window_geometry(geometry);
@@ -7622,9 +7761,15 @@ impl App {
         });
         // Each network wears its own colour, so the account on screen reads at a glance.
         let palette = if self.is_teams() {
-            palette.with_accent(egui::Color32::from_rgb(0x62, 0x64, 0xa7), egui::Color32::from_rgb(0x7b, 0x7e, 0xc4))
+            palette.with_accent(
+                egui::Color32::from_rgb(0x62, 0x64, 0xa7),
+                egui::Color32::from_rgb(0x7b, 0x7e, 0xc4),
+            )
         } else if self.is_xmpp() {
-            palette.with_accent(egui::Color32::from_rgb(0xd9, 0x62, 0x0b), egui::Color32::from_rgb(0xe8, 0x7a, 0x2c))
+            palette.with_accent(
+                egui::Color32::from_rgb(0xd9, 0x62, 0x0b),
+                egui::Color32::from_rgb(0xe8, 0x7a, 0x2c),
+            )
         } else {
             palette
         };
@@ -7764,6 +7909,7 @@ impl App {
         let destination = match &action {
             Action::SendText { chat, .. }
             | Action::SendLocation { chat, .. }
+            | Action::SendContacts { chat, .. }
             | Action::ReplyInteractive { chat, .. }
             | Action::CreatePoll { chat, .. }
             | Action::VotePoll { chat, .. }
@@ -7948,7 +8094,7 @@ impl App {
                         self.apply(
                             Action::StartChat {
                                 id,
-                                name: "You".to_owned(),
+                                name: crate::i18n::gettext(self.locale, "You").into_owned(),
                                 dismiss_dialog: true,
                             },
                             ctx,
@@ -8055,6 +8201,31 @@ impl App {
                 self.location_draft.clear();
                 self.dialog = None;
             }
+            Action::ToggleSharedContact(id) => {
+                if let Some(index) = self.shared_contacts.iter().position(|picked| picked == &id) {
+                    self.shared_contacts.remove(index);
+                } else if self.shared_contacts.len() < crate::model::SHARED_CONTACTS_LIMIT {
+                    self.shared_contacts.push(id);
+                }
+            }
+            Action::SendContacts { chat, contacts } => {
+                let contacts: Vec<_> = contacts
+                    .iter()
+                    .filter_map(|id| {
+                        let phone = crate::model::phone_of(id)?.to_owned();
+                        Some(crate::model::SharedContact {
+                            name: self.display_name(id),
+                            phone,
+                        })
+                    })
+                    .collect();
+                if !contacts.is_empty() {
+                    self.backend.send(Command::SendContacts { chat, contacts });
+                    self.follow_outgoing();
+                }
+                self.shared_contacts.clear();
+                self.dialog = None;
+            }
             Action::RefreshPoll { chat, message } => {
                 if let Some(row) = self
                     .conversations
@@ -8091,7 +8262,7 @@ impl App {
                             self.backend.send(Command::CreatePoll { chat, draft });
                             self.follow_sent_chat();
                         }
-                        Err(error) => self.toast_error(error),
+                        Err(error) => self.toast_error(error.said(self.locale)),
                     }
                 }
             }
@@ -8127,7 +8298,10 @@ impl App {
                     return;
                 };
                 if conversation.fetching_phone {
-                    self.toast("History is already being requested for this chat");
+                    self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "History is already being requested for this chat",
+                    ));
                     return;
                 }
                 if conversation.message(&message).is_none() {
@@ -8136,7 +8310,10 @@ impl App {
                 conversation.fetching_phone = true;
                 conversation.phone_explicit = true;
                 self.backend.send(Command::ReloadHistory { chat, message });
-                self.toast("Requesting earlier messages from your phone");
+                self.toast(crate::i18n::gettext(
+                    self.locale,
+                    "Requesting earlier messages from your phone",
+                ));
             }
             Action::ToggleMotion { chat, message } => {
                 let playing = (chat, message);
@@ -8169,6 +8346,8 @@ impl App {
                 chat,
                 message,
             } => {
+                // Taken before the message's media is borrowed below.
+                let locale = self.locale;
                 // The viewer browses the album the archive holds, which reaches
                 // older messages than the loaded transcript: the message may be
                 // absent from `conversations` and still be in the archive, where
@@ -8184,11 +8363,14 @@ impl App {
                     // The limit spares the disk and the link from what nobody
                     // asked for; a file the reader clicked downloads whole.
                     if !manual && !media.is_within_download_limit() {
-                        let notice =
-                            "This attachment is larger than the 64 MiB automatic download limit";
-                        media.state = MediaState::Failed(notice.into());
+                        let notice = crate::i18n::gettext(
+                            locale,
+                            "This attachment is larger than the 64 MiB automatic download limit",
+                        )
+                        .into_owned();
+                        media.state = MediaState::Failed(notice.clone());
                         self.viewer_media_state
-                            .insert(message.clone(), MediaState::Failed(notice.into()));
+                            .insert(message.clone(), MediaState::Failed(notice));
                         return;
                     }
                     if matches!(media.state, MediaState::Downloading) {
@@ -8216,6 +8398,8 @@ impl App {
                 // decoded afresh rather than answered with this failure.
                 crate::animation::forget(ctx, &path);
                 crate::image_cache::forget(ctx, &crate::util::image_uri(&path));
+                // Taken before the message's media is borrowed below.
+                let locale = self.locale;
                 let Some(media) = self
                     .conversations
                     .get_mut(&chat)
@@ -8231,7 +8415,10 @@ impl App {
                     // own, or one that never decodes would download forever:
                     // the bubble offers the retry, as a failed download does.
                     log::warn!("a downloaded attachment could not be displayed");
-                    media.state = MediaState::Failed("ZapFast could not display this file".into());
+                    media.state = MediaState::Failed(
+                        crate::i18n::gettext(locale, "ZapFast could not display this file")
+                            .into_owned(),
+                    );
                 } else if !matches!(media.state, MediaState::Downloading) {
                     // Gone from the disk: it downloads again like any
                     // attachment that was never downloaded.
@@ -8359,6 +8546,10 @@ impl App {
                 let Some(preview) = self.image_preview.as_ref() else {
                     return;
                 };
+                // A profile picture has no album to step through (#1299).
+                if preview.stands_alone() {
+                    return;
+                }
                 // A chat that is gone, or locked outside the open folder,
                 // shows nothing more of its album: the viewer closes instead.
                 if self
@@ -8393,6 +8584,17 @@ impl App {
             Action::OpenFile(path) => self.open_in_another_app(path, |path| {
                 open::that_detached(path).map_err(|error| error.to_string())
             }),
+            Action::PrintFile(path) => {
+                let mut printed = false;
+                self.open_in_another_app(path, |path| {
+                    crate::print::print_file(path)
+                        .map(|()| printed = true)
+                        .map_err(|error| format!("could not print it: {error}"))
+                });
+                if printed {
+                    self.toast("Sent to the printer");
+                }
+            }
             Action::OpenLog(path) => self.backend.send(Command::OpenLog(path)),
             Action::ExportChat {
                 chat,
@@ -8418,13 +8620,27 @@ impl App {
             Action::SaveAttachments { files } => {
                 self.backend.send(Command::SaveAttachments { files });
             }
+            Action::ShowFileInFolder {
+                chat,
+                message,
+                path,
+            } => {
+                self.backend.send(Command::ShowFileInFolder {
+                    chat,
+                    message,
+                    path,
+                });
+            }
             Action::OpenFolder(path) => {
                 if path.is_dir() {
                     if let Err(error) = open::that_detached(&path) {
                         self.toast_error(format!("Could not open the folder: {error}"));
                     }
                 } else {
-                    self.toast_error("The folder is unavailable");
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "The folder is unavailable",
+                    ));
                 }
             }
             Action::OpenUrl(url) => {
@@ -8447,7 +8663,10 @@ impl App {
                 } else if let Some(url) = crate::safety::external_url(&url) {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
                 } else {
-                    self.toast_error("This link type cannot be opened from ZapFast");
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "This link type cannot be opened from ZapFast",
+                    ));
                 }
             }
             Action::JoinCallLink { token, video } => {
@@ -8462,7 +8681,7 @@ impl App {
             }
             Action::CopyText(text) => {
                 ctx.copy_text(text);
-                self.toast("Copied");
+                self.toast(crate::i18n::gettext(self.locale, "Copied"));
             }
             Action::CopyImage(path) => {
                 self.backend.send(Command::PrepareClipboardImage(path));
@@ -9135,16 +9354,6 @@ impl App {
                 self.picture_inspecting = None;
             }
             Action::ClearPending => {
-                self.composer.clear();
-                self.composer_mentions.clear();
-                self.emoji_start = None;
-                self.mention_start = None;
-                self.reply_to = None;
-                if let Some(chat) = self.open_chat.clone() {
-                    self.drafts.remove(&chat);
-                    self.draft_mentions.remove(&chat);
-                    self.store_draft(&chat, "");
-                }
                 self.pending.clear();
                 self.pending_view_once = false;
                 self.forget_unstaged_pictures();
@@ -9503,6 +9712,18 @@ impl App {
             Action::FormatComposer { format, start, end } => {
                 self.format_composer(ctx, format, start, end);
             }
+            Action::CopyComposer { start, end } => {
+                self.copy_composer(ctx, start, end);
+            }
+            Action::CutComposer { start, end } => {
+                self.cut_composer(ctx, start, end);
+            }
+            Action::SelectComposerAll => {
+                self.select_composer_all(ctx);
+            }
+            Action::PasteComposer => {
+                self.paste_composer(ctx);
+            }
             Action::SearchGifs(query) => {
                 self.gif_query = query.trim().to_owned();
                 self.gif_results.clear();
@@ -9524,7 +9745,7 @@ impl App {
             }
             Action::SendGif(gif) => {
                 if let Some(chat) = self.open_chat.clone() {
-                    self.toast("Sending GIF…");
+                    self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
                     let quoting = self.reply_to.take();
                     self.backend.send(Command::SendGif { chat, gif, quoting });
                     self.picker = None;
@@ -9694,6 +9915,10 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
+                if matches!(&dialog, Dialog::ShareContacts(_)) {
+                    self.shared_contacts.clear();
+                    self.shared_contacts_search.clear();
+                }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_recipients.clear();
@@ -9776,7 +10001,9 @@ impl App {
                 last,
                 to_phone,
             } => {
-                let Some(phone) = crate::util::international_phone(&phone) else {
+                let Some(phone) =
+                    crate::util::international_phone_with_default(&phone, self.home_region())
+                else {
                     self.toast_error(
                         crate::i18n::gettext(
                             self.locale,
@@ -10041,6 +10268,18 @@ impl App {
                 }
             }
             Action::MessageMenuOpened => self.open_message_menu = None,
+            Action::PointMessage(id) => {
+                if let Some(chat) = self.open_chat.clone() {
+                    // The reader chose where they are: a replied message
+                    // still loading does not take the list back later.
+                    self.pending_follow = None;
+                    self.message_cursor.insert(chat, id);
+                    self.focus_search = false;
+                    self.focus_composer = false;
+                    // The list takes focus when it is next drawn.
+                    self.focus_messages = true;
+                }
+            }
             Action::FocusMessages => {
                 if self.current_chat().is_some() {
                     // The Calls tab keeps its history beside the chat, as
@@ -10214,6 +10453,12 @@ impl App {
             Action::SetInterfaceLanguage(choice) => {
                 self.settings.interface_language = choice;
                 self.locale = crate::i18n::resolve(choice);
+                // The worker's own words follow the interface's language.
+                for account in &self.accounts {
+                    account.backend.send(Command::SetLocale(self.locale));
+                }
+                // So do the names a group's member list was built with.
+                self.info_members = None;
                 self.mark_settings_dirty();
             }
             Action::SetCustomTheme(filename) => {
@@ -10529,9 +10774,10 @@ impl App {
             Action::PairWithPhone(phone) => {
                 let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
                 if digits.len() < 7 {
-                    self.toast_error(
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
                         "Enter the phone number with its country code, using digits only",
-                    );
+                    ));
                 } else {
                     self.backend.send(Command::PairWithPhone(digits));
                 }
@@ -10610,12 +10856,17 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::ShowWindow => {
+                // A clicked notification's token goes to the window made for
+                // it (`take_window_activation`). An open window cannot use
+                // one (winit cannot activate an existing window with a
+                // token), so it is dropped where no window is made.
                 if self.window_hidden {
                     // The headless loop in `main` will create the window.
                     self.wants_show = true;
                 } else if self.wayland && self.raise_on_compositor() {
                     // The compositor (niri) focused the existing window and
                     // switched to its workspace, so nothing is reopened.
+                    self.window_activation.take();
                 } else if self.wayland {
                     // Wayland drops a programmatic focus or unminimize
                     // request, so a minimized or covered window cannot come
@@ -10625,6 +10876,7 @@ impl App {
                     self.reopen = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
+                    self.window_activation.take();
                     // Focus alone leaves a minimized window where it is on
                     // Windows, so restore it first.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -10992,7 +11244,10 @@ impl App {
                 self.video.hand_over(&path);
             }
         } else {
-            self.toast("For safety, open this file yourself from its folder");
+            self.toast(crate::i18n::gettext(
+                self.locale,
+                "For safety, open this file yourself from its folder",
+            ));
             if let Some(folder) = path.parent() {
                 self.actions.push(Action::OpenFolder(folder.to_owned()));
             }
@@ -11231,12 +11486,21 @@ impl App {
                 self.start_with_system = crate::autostart::switch(state);
                 if outcome.changed && matches!(state, fastframe_autostart::State::NeedsApproval(_))
                 {
-                    self.toast("Allow ZapFast in System Settings, under Login Items.");
+                    self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "Allow ZapFast in System Settings, under Login Items.",
+                    ));
                 }
             }
             Err(error) => {
                 if outcome.changed {
-                    self.toast_error(format!("Could not change the login item: {error}"));
+                    self.toast_error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not change the login item: {error}",
+                        )
+                        .replace("{error}", &error),
+                    );
                 }
             }
         }
@@ -11511,12 +11775,11 @@ impl App {
         if self.video.message().is_some() && self.video_chat != self.open_chat {
             self.video.stop();
         }
-        // The viewer shows the open chat's media, and leaves with it.
-        if self
-            .image_preview
-            .as_ref()
-            .is_some_and(|preview| self.open_chat.as_deref() != Some(preview.chat()))
-        {
+        // The viewer shows the open chat's media, and leaves with it. A
+        // profile picture belongs to no chat and stays until closed (#1299).
+        if self.image_preview.as_ref().is_some_and(|preview| {
+            !preview.stands_alone() && self.open_chat.as_deref() != Some(preview.chat())
+        }) {
             self.image_preview = None;
             self.viewer_media.clear();
             self.viewer_media_chat = None;
@@ -11568,11 +11831,16 @@ impl App {
         }
         self.viewer_media.clear();
         self.viewer_media_state.clear();
-        self.viewer_media_chat = Some(preview.chat().to_owned());
-        self.backend.send(Command::LoadChatMedia {
-            chat: preview.chat().to_owned(),
-            around: Some(preview.message().to_owned()),
-        });
+        // A profile picture has no album to ask for.
+        if preview.stands_alone() {
+            self.viewer_media_chat = None;
+        } else {
+            self.viewer_media_chat = Some(preview.chat().to_owned());
+            self.backend.send(Command::LoadChatMedia {
+                chat: preview.chat().to_owned(),
+                around: Some(preview.message().to_owned()),
+            });
+        }
         self.image_preview = Some(preview);
         self.dialog = None;
         self.picker = None;
@@ -12139,6 +12407,20 @@ impl App {
         } else {
             self.scrolling.apply(ctx);
             self.route_scroll(ctx);
+            // A menu paste joins the frame's input as the keyboard's own
+            // would, so files and pictures still go through the same path.
+            // It belongs to the draft that asked for it: a notification or
+            // link that opened another chat or account first drops it.
+            if let Some(paste) = self.pending_paste.take()
+                && paste.account == self.account().id
+                && paste.chat == self.open_chat
+                && paste.editing == self.editing
+                && self.chat_view()
+            {
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
+                ctx.input_mut(|input| input.events.push(paste.event));
+                self.focus_composer = true;
+            }
             Self::paste_shift_insert(ctx);
             self.take_drops_and_pastes(ctx);
         }
@@ -12238,6 +12520,80 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         self.focus_composer = true;
+    }
+
+    /// Copies the composer's selected character range.
+    fn copy_composer(&mut self, ctx: &egui::Context, start: usize, end: usize) {
+        if let Some(text) = composer_char_range(&self.composer, start, end) {
+            ctx.copy_text(text);
+        }
+    }
+
+    /// Copies and removes the composer's selected character range.
+    fn cut_composer(&mut self, ctx: &egui::Context, start: usize, end: usize) {
+        let Some(text) = composer_char_range(&self.composer, start, end) else {
+            return;
+        };
+        ctx.copy_text(text);
+        let id = egui::Id::unique("composer-text");
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let original = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(start),
+            egui::text::CCursor::new(end),
+        );
+        let mut undo = state.undoer();
+        undo.add_undo(&(original, self.composer.clone()));
+        let bytes = composer_char_bytes(&self.composer, start, end);
+        self.composer.replace_range(bytes, "");
+        let range = egui::text::CCursorRange::one(egui::text::CCursor::new(start));
+        // Feeding the edited state clears redos left by an earlier Undo.
+        undo.feed_state(
+            ctx.input(|input| input.time),
+            &(range, self.composer.clone()),
+        );
+        state.set_undoer(undo);
+        state.cursor.set_char_range(Some(range));
+        egui::TextEdit::store_state(ctx, id, state);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        self.emoji_start = None;
+        self.mention_start = None;
+        self.focus_composer = true;
+    }
+
+    /// Selects the composer's whole draft.
+    fn select_composer_all(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::unique("composer-text");
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let range = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(self.composer.chars().count()),
+        );
+        state.cursor.set_char_range(Some(range));
+        egui::TextEdit::store_state(ctx, id, state);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+
+    /// Pastes the clipboard on the next frame, as Ctrl/Cmd+V would.
+    fn paste_composer(&mut self, ctx: &egui::Context) {
+        // The menu has no key release to read the clipboard on, so take its
+        // text here and queue the event the shortcut would have delivered.
+        let text = if cfg!(test) {
+            ctx.data_mut(|data| {
+                data.remove_temp::<String>(egui::Id::unique("fixture-clipboard-text"))
+            })
+            .unwrap_or_default()
+        } else {
+            clipboard_text().unwrap_or_default()
+        };
+        self.pending_paste = Some(PendingPaste {
+            account: self.account().id.clone(),
+            chat: self.open_chat.clone(),
+            editing: self.editing.clone(),
+            event: egui::Event::Paste(text),
+        });
+        self.emoji_start = None;
+        self.mention_start = None;
+        ctx.request_repaint();
     }
 
     /// Inserts text at the composer cursor or end.
@@ -12465,6 +12821,13 @@ impl App {
         }
         ctx.data_mut(|data| data.insert_temp(frame_id, (frame, false)));
         let requested = ctx.input(|input| self.paste_keys.read(input));
+        if !requested && self.paste_keys.repeating_staged() {
+            ctx.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)))
+            });
+        }
         // A message or button may retain keyboard focus after clicking it.
         // Other text fields still own their clipboard input.
         let editing_text = ctx.text_edit_focused();
@@ -12492,6 +12855,7 @@ impl App {
             && let Some(contents) = read_clipboard()
         {
             ctx.data_mut(|data| data.insert_temp(frame_id, (frame, true)));
+            self.paste_keys.staged();
             // A browser can offer both pixels and its source URL, and a file
             // manager both paths and their text. Consume the text before the
             // composer sees it, keeping any existing caption.
@@ -12662,6 +13026,15 @@ const PASTE_RELEASE_GRACE: f64 = 0.5;
 /// Follows the Ctrl/Cmd+V shortcut across frames.
 ///
 /// egui-winit swallows the shortcut's key press and sends a `Paste` event
+/// A paste the composer menu queued for the next frame. It only applies
+/// while the same account, chat and edited message own the field.
+struct PendingPaste {
+    account: AccountId,
+    chat: Option<ChatId>,
+    editing: Option<String>,
+    event: egui::Event,
+}
+
 /// only when the clipboard holds text, so on Linux and Windows a picture or
 /// file paste shows up only as the V release. That release carries the
 /// modifiers of its own moment, which no longer include Ctrl when a quick tap
@@ -12687,6 +13060,11 @@ struct PasteKeys {
     handled: bool,
     /// When a `Paste` event last arrived with Ctrl/Cmd held.
     held_paste_at: Option<f64>,
+    /// A `Paste` arrived with Ctrl/Cmd held and V has not been released:
+    /// further ones are the keyboard repeating that press (#1144).
+    held: bool,
+    /// The held press staged an attachment, so its repeats' text is dropped.
+    staged: bool,
 }
 
 impl PasteKeys {
@@ -12714,6 +13092,12 @@ impl PasteKeys {
                 egui::Event::WindowFocused(_) => *self = Self::default(),
                 egui::Event::ModifiersChanged(modifiers) => self.set_modifiers(*modifiers, now),
                 egui::Event::Paste(_) => {
+                    // egui-winit turns every repeat of a held Ctrl/Cmd+V
+                    // into another `Paste`; only the first one asks.
+                    if self.held {
+                        continue;
+                    }
+                    self.held = self.command;
                     // egui-winit supplies text for Ctrl/Cmd+Shift+V too.
                     // Leave it for the text field instead of staging pixels.
                     requested |= !(self.command && self.shift);
@@ -12743,6 +13127,7 @@ impl PasteKeys {
                     self.typed_v = false;
                     self.handled = false;
                     self.plain_at = None;
+                    self.release_held();
                     if !self.command {
                         // The next release needs a Ctrl/Cmd of its own.
                         self.command_at = None;
@@ -12776,8 +13161,28 @@ impl PasteKeys {
                 self.plain_at = Some(now);
             }
         }
+        if !down {
+            // Nothing repeats once Ctrl/Cmd is up.
+            self.release_held();
+        }
         self.command = down;
         self.shift = modifiers.shift;
+    }
+
+    fn release_held(&mut self) {
+        self.held = false;
+        self.staged = false;
+    }
+
+    /// The held press staged an attachment.
+    fn staged(&mut self) {
+        self.staged = self.held;
+    }
+
+    /// A repeat of a press that staged an attachment: its text must not
+    /// reach the composer either.
+    fn repeating_staged(&self) -> bool {
+        self.held && self.staged
     }
 }
 
@@ -13061,6 +13466,68 @@ fn is_user_input(event: &egui::Event) -> bool {
     )
 }
 
+/// A new window's remembered maximized state, until the window shows it.
+///
+/// The builder asks for it before the window exists, but eframe keeps a new
+/// window unmapped until its first frame is drawn, and an X11 window manager
+/// such as Muffin ignores a maximize request for a window it has not mapped:
+/// the window opened at its normal size, and folding that in forgot the
+/// maximized state for good (#1206). So the request is repeated once the
+/// window is on screen, and nothing is remembered until it shows maximized or
+/// [`PendingMaximize::SETTLE`] passes, after which a window manager that will
+/// not maximize it (a tiling one) is taken at its word.
+#[derive(Debug)]
+struct PendingMaximize {
+    since: Instant,
+    asked: Option<Instant>,
+}
+
+/// What [`PendingMaximize::step`] wants done this frame.
+#[derive(Debug, PartialEq)]
+enum MaximizeStep {
+    /// The window shows its state, or will not: remember it from now on.
+    Done,
+    /// Ask the window manager to maximize the window.
+    Ask,
+    /// Look again after this long, remembering nothing meanwhile.
+    Wait(Duration),
+}
+
+impl PendingMaximize {
+    /// How long a new window gets to show itself maximized.
+    const SETTLE: Duration = Duration::from_secs(2);
+    /// How often the request is repeated meanwhile, in case the window
+    /// manager had not taken the window in yet.
+    const RETRY: Duration = Duration::from_millis(250);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            asked: None,
+        }
+    }
+
+    /// One frame: `maximized` as the window reports it, `shown` once its
+    /// first frame was drawn (and eframe made it visible).
+    fn step(&mut self, maximized: Option<bool>, shown: bool, now: Instant) -> MaximizeStep {
+        if maximized != Some(false) || now.saturating_duration_since(self.since) >= Self::SETTLE {
+            return MaximizeStep::Done;
+        }
+        if !shown {
+            return MaximizeStep::Wait(Duration::ZERO);
+        }
+        match self.asked {
+            Some(asked) if now.saturating_duration_since(asked) < Self::RETRY => {
+                MaximizeStep::Wait(Self::RETRY - now.saturating_duration_since(asked))
+            }
+            _ => {
+                self.asked = Some(now);
+                MaximizeStep::Ask
+            }
+        }
+    }
+}
+
 /// Whether the session is Hyprland, when both its instance signature and the
 /// desktop name say so, since either alone can be left over from another
 /// session (the rule `backdrop` uses). On Wayland an attention request is an
@@ -13085,6 +13552,28 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 
 mod calls;
 pub use calls::CallPerson;
+
+/// The composer characters in `start..end`, if the range is a real one.
+fn composer_char_range(text: &str, start: usize, end: usize) -> Option<String> {
+    if start >= end {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if end > chars.len() {
+        return None;
+    }
+    Some(chars[start..end].iter().collect())
+}
+
+/// The byte range of composer characters `start..end`.
+fn composer_char_bytes(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
+    let byte = |at| {
+        text.char_indices()
+            .nth(at)
+            .map_or(text.len(), |(byte, _)| byte)
+    };
+    byte(start)..byte(end)
+}
 
 /// The character ranges of `text` to wrap in `format`'s markers for a
 /// selection. Markup does not close a marker after a space and reads one line
@@ -15863,6 +16352,50 @@ mod tests {
         );
     }
 
+    /// The worker's own words, its file dialog titles and failure texts,
+    /// follow the interface's language: a change reaches every account's
+    /// worker, the hidden account's too.
+    #[test]
+    fn the_interface_language_reaches_every_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        app.apply(
+            Action::SetInterfaceLanguage(Some(crate::i18n::Locale::Dutch)),
+            &ctx,
+        );
+        assert_eq!(app.locale, crate::i18n::Locale::Dutch);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SetLocale(locale) if locale == crate::i18n::Locale::Dutch
+            )),
+            "the hidden account's worker is told too"
+        );
+    }
+
+    /// A group's member list keeps the names it was built with, so a change
+    /// of language drops it: the open panel builds it again in the new one.
+    #[test]
+    fn a_change_of_language_drops_the_groups_member_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let group = "120363000000000001@g.us";
+        app.info_members = Some((
+            group.to_owned(),
+            vec![("1@s.whatsapp.net".to_owned(), "You".to_owned())],
+        ));
+        app.apply(
+            Action::SetInterfaceLanguage(Some(crate::i18n::Locale::Dutch)),
+            &ctx,
+        );
+        assert!(
+            app.info_members.is_none(),
+            "built again in the new language"
+        );
+    }
+
     /// `zapfast quit` takes the tray's Quit path, and does even behind the
     /// app lock, since quitting reveals nothing.
     #[test]
@@ -15887,14 +16420,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
         app.app_lock = crate::app_lock::AppLock::new(true);
-        app.notification_opens
-            .lock()
-            .unwrap()
-            .push(crate::notify::NotificationTarget {
+        app.notification_opens.lock().unwrap().push(
+            crate::notify::NotificationTarget {
                 account: AccountId::parse("2").unwrap(),
                 chat: "15550003333@s.whatsapp.net".into(),
                 message: Some("m1".into()),
-            });
+            }
+            .into(),
+        );
         app.handle_notification_opens();
         assert_eq!(
             app.account().id,
@@ -16605,6 +17138,73 @@ mod tests {
         assert!(!app.settings_dirty, "nothing changed, nothing to save");
     }
 
+    /// #1206: an X11 window manager ignored the maximize asked for before the
+    /// window was mapped. The window asks again once on screen, and the
+    /// remembered state survives until the window shows it. macOS keeps the
+    /// builder's request, and egui reports no maximized state there to fold in.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_window_that_should_open_maximized_asks_again_once_shown() {
+        let mut app = app();
+        app.settings.window_maximized = true;
+        app.pending_maximize = Some(PendingMaximize::new(Instant::now()));
+        let ctx = egui::Context::default();
+        let run = |app: &mut App, maximized: bool| {
+            let mut input = egui::RawInput::default();
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(504.0, 71.0), egui::vec2(1416.0, 936.0));
+            info.inner_rect = Some(rect);
+            info.outer_rect = Some(rect);
+            info.maximized = Some(maximized);
+            let mut output = ctx.run_ui(input, |ui| app.window_logic(ui.ctx()));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Maximized(true))
+        };
+        assert!(!run(&mut app, false), "not before the window is on screen");
+        assert!(run(&mut app, false), "asked once the window is shown");
+        assert!(
+            app.settings.window_maximized,
+            "the intent is kept meanwhile"
+        );
+        assert!(!run(&mut app, true));
+        assert!(app.pending_maximize.is_none());
+        assert!(app.settings.window_maximized);
+        assert!(
+            !run(&mut app, false),
+            "unmaximizing afterwards is the user's"
+        );
+        assert!(!app.settings.window_maximized);
+    }
+
+    #[test]
+    fn a_pending_maximize_repeats_its_request_and_then_gives_up() {
+        let start = Instant::now();
+        let mut pending = PendingMaximize::new(start);
+        assert_eq!(
+            pending.step(Some(false), false, start),
+            MaximizeStep::Wait(Duration::ZERO)
+        );
+        assert_eq!(pending.step(Some(false), true, start), MaximizeStep::Ask);
+        let soon = start + Duration::from_millis(100);
+        assert_eq!(
+            pending.step(Some(false), true, soon),
+            MaximizeStep::Wait(Duration::from_millis(150))
+        );
+        let later = start + PendingMaximize::RETRY;
+        assert_eq!(pending.step(Some(false), true, later), MaximizeStep::Ask);
+        // A tiling window manager never maximizes it: its word stands.
+        let settled = start + PendingMaximize::SETTLE;
+        assert_eq!(pending.step(Some(false), true, settled), MaximizeStep::Done);
+        // Platforms that do not report the state are left to the builder.
+        assert_eq!(
+            PendingMaximize::new(start).step(None, true, start),
+            MaximizeStep::Done
+        );
+    }
+
     /// A short chat asks the phone by itself; only the reader scrolling to
     /// the top makes a request theirs, so only then may a silent phone be
     /// reported (#325). Scrolling up during an automatic request claims it
@@ -17071,6 +17671,28 @@ mod tests {
         );
         assert_eq!(app.pending.len(), 1);
         assert_eq!(app.composer, "caption");
+    }
+
+    /// Holding Ctrl+V past the keyboard's repeat delay sends the press again,
+    /// and egui-winit turns each repeat into another `Paste` (#1144).
+    #[test]
+    fn a_held_paste_shortcut_stages_a_file_once() {
+        let (mut app, ctx) = clipboard_app();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("clip.mp4");
+        std::fs::write(&path, b"fixture").unwrap();
+        let file = Some(vec![path]);
+        let paste = || egui::Event::Paste("file:///clip.mp4".into());
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
+        // Key repeat: the shortcut is still held, V was never released.
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste(), paste()], file.clone(), false);
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste_release()], file.clone(), false);
+        assert_eq!(app.pending.len(), 1, "one press, one attachment");
+        assert_eq!(app.composer, "caption", "repeats must not type the path");
+        // The next press is a paste of its own.
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
+        assert_eq!(app.pending.len(), 2);
     }
 
     /// A keyboard paste remains owned until V-up even if Control went up first.
@@ -17712,6 +18334,8 @@ mod tests {
                 video: false,
                 path: Some(PathBuf::from(format!("/fixture/{index}.png"))),
                 thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
             })
             .collect();
         app.viewer_media_chat = Some(chat);
@@ -18224,6 +18848,8 @@ mod tests {
             video: false,
             path: Some(PathBuf::from(format!("/fixture/{id}.png"))),
             thumbnail: None,
+            sender: String::new(),
+            sender_name: None,
         };
         app.viewer_media = vec![item("m0"), item("m1")];
         app.viewer_media_chat = Some(chat.into());
@@ -18341,6 +18967,101 @@ mod tests {
         app.apply(Action::CloseImagePreview, &ctx);
         assert!(app.image_preview.is_none());
         assert!(app.dialog.is_none());
+    }
+
+    /// A profile picture opened from the info panel belongs to no chat. The
+    /// checks that close a chat's media with its chat closed it in the very
+    /// frame it opened, so the click showed nothing (#640, #1299).
+    #[test]
+    fn a_profile_picture_stays_in_the_viewer_until_closed() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.apply(Action::OpenChat(chat.into()), &ctx);
+        app.apply(Action::OpenInfo(chat.into()), &ctx);
+        while commands.try_recv().is_ok() {}
+        let file = tempfile::NamedTempFile::with_suffix(".jpg").unwrap();
+        std::fs::write(file.path(), b"not a real image").unwrap();
+
+        app.apply(
+            Action::PreviewImage {
+                path: file.path().to_owned(),
+                chat: String::new(),
+                message: String::new(),
+                card: None,
+            },
+            &ctx,
+        );
+        assert!(app.image_preview.is_some(), "the picture opens");
+        while let Ok(command) = commands.try_recv() {
+            assert!(
+                !matches!(command, Command::LoadChatMedia { .. }),
+                "a profile picture has no album to load"
+            );
+        }
+        assert!(app.viewer_media_chat.is_none());
+
+        // The frames after it, a chat list update and the arrow keys all
+        // leave it on screen.
+        for _ in 0..3 {
+            app.tick_video(&ctx);
+        }
+        assert!(app.image_preview.is_some(), "a frame leaves it open");
+        app.apply_backend_event(Event::Chats(app.chats.clone()), true);
+        assert!(app.image_preview.is_some(), "a chat update leaves it open");
+        for step in [-1, 1] {
+            app.apply(Action::ViewerStep(step), &ctx);
+        }
+        assert_eq!(
+            app.image_preview.as_ref().and_then(PreviewState::path),
+            Some(file.path()),
+            "there is no album to step through"
+        );
+
+        // It closes when asked, and with the panel it was opened from.
+        app.apply(Action::CloseImagePreview, &ctx);
+        assert!(app.image_preview.is_none());
+        app.apply(
+            Action::PreviewImage {
+                path: file.path().to_owned(),
+                chat: String::new(),
+                message: String::new(),
+                card: None,
+            },
+            &ctx,
+        );
+        assert!(app.image_preview.is_some());
+        app.apply(Action::CloseInfo, &ctx);
+        assert!(app.image_preview.is_none(), "it leaves with the panel");
+    }
+
+    /// A chat's own media still leaves with its chat.
+    #[test]
+    fn a_chat_picture_leaves_the_viewer_with_its_chat() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.apply(Action::OpenChat(chat.into()), &ctx);
+        let file = tempfile::NamedTempFile::with_suffix(".jpg").unwrap();
+        std::fs::write(file.path(), b"not a real image").unwrap();
+        app.apply(
+            Action::PreviewImage {
+                path: file.path().to_owned(),
+                chat: chat.into(),
+                message: "m1".into(),
+                card: None,
+            },
+            &ctx,
+        );
+        app.tick_video(&ctx);
+        assert!(app.image_preview.is_some(), "its chat is open");
+        app.open_chat = None;
+        app.tick_video(&ctx);
+        assert!(app.image_preview.is_none(), "it leaves with its chat");
     }
 
     #[test]
@@ -18904,6 +19625,63 @@ mod tests {
         app.apply(Action::ShowWindow, &ctx);
         assert!(!app.reopen, "elsewhere the window is only focused");
         assert_ne!(app.closed(), Closed::Reopen);
+    }
+
+    /// A clicked notification's activation token goes to the window made to
+    /// answer the click, once: a hidden window shown again and a Wayland
+    /// reopen each take it, and a window only focused drops it (#1072).
+    #[test]
+    fn a_clicked_notifications_token_activates_the_window_made_for_it_once() {
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, token: &str| {
+            app.notification_opens
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(crate::notify::Click {
+                    target: crate::notify::NotificationTarget {
+                        account: crate::model::AccountId::first(),
+                        chat: "1@s.whatsapp.net".into(),
+                        message: Some("m1".into()),
+                    },
+                    activation: Some(crate::notify::ActivationToken::new(token.into())),
+                });
+            app.handle_notification_opens();
+            app.apply_actions(&ctx);
+        };
+        let token = |text: &str| Some(crate::notify::ActivationToken::new(text.into()));
+
+        // Closed to the tray: the shell makes a new window, which takes it.
+        let mut app = app();
+        app.window_hidden = true;
+        click(&mut app, "first");
+        assert!(app.wants_show);
+        assert_eq!(app.take_window_activation(), token("first"));
+        assert_eq!(app.take_window_activation(), None, "used once");
+
+        // Two clicks before a window: the latest token is the live one.
+        click(&mut app, "first");
+        click(&mut app, "second");
+        assert_eq!(app.take_window_activation(), token("second"));
+
+        // Wayland reopens the window, and the new one takes it.
+        let mut app = self::app();
+        app.window_hidden = false;
+        app.wayland = true;
+        click(&mut app, "reopen");
+        assert!(app.reopen);
+        assert_eq!(app.take_window_activation(), token("reopen"));
+
+        // A window only focused (or raised by niri) makes no new window, so
+        // a later one, made for something else, does not replay the token.
+        for wayland in [false, true] {
+            let mut app = self::app();
+            app.window_hidden = false;
+            app.wayland = wayland;
+            app.test_raised = wayland;
+            click(&mut app, "focus");
+            assert!(!app.reopen);
+            assert_eq!(app.take_window_activation(), None);
+        }
     }
 
     /// The title bar choice is saved and, because decorations are fixed when
@@ -19676,16 +20454,48 @@ mod tests {
         ));
         for lockable in [false, true] {
             assert_eq!(
-                super::tray_config(lockable).menu,
+                super::tray_config(lockable, crate::i18n::Locale::default()).menu,
                 [
-                    fastframe_tray::MenuItem::action(super::TRAY_SHOW, "Show or hide ZapFast"),
-                    fastframe_tray::MenuItem::action(super::TRAY_LOCK, "Lock ZapFast")
+                    fastframe_tray::MenuItem::action(super::TRAY_SHOW, "Show or hide Parley Hub"),
+                    fastframe_tray::MenuItem::action(super::TRAY_LOCK, "Lock Parley Hub")
                         .visible(lockable),
                     fastframe_tray::MenuItem::Separator,
                     fastframe_tray::MenuItem::action(super::TRAY_QUIT, "Quit"),
                 ]
             );
         }
+    }
+
+    /// The tray menu's words are the interface's language, and a change of
+    /// language is noted for the menu at once, not at the next start.
+    #[test]
+    fn the_tray_menu_follows_the_interface_language() {
+        use crate::i18n::Locale;
+        let dutch = super::tray_config(false, Locale::Dutch);
+        assert_eq!(
+            dutch.menu,
+            [
+                fastframe_tray::MenuItem::action(
+                    super::TRAY_SHOW,
+                    crate::i18n::gettext(Locale::Dutch, "Show or hide ZapFast")
+                ),
+                fastframe_tray::MenuItem::action(
+                    super::TRAY_LOCK,
+                    crate::i18n::gettext(Locale::Dutch, "Lock ZapFast")
+                )
+                .visible(false),
+                fastframe_tray::MenuItem::Separator,
+                fastframe_tray::MenuItem::action(
+                    super::TRAY_QUIT,
+                    crate::i18n::gettext(Locale::Dutch, "Quit")
+                ),
+            ]
+        );
+        let mut app = app();
+        assert_eq!(app.tray_locale, Locale::default());
+        app.locale = Locale::Dutch;
+        app.handle_tray();
+        assert_eq!(app.tray_locale, Locale::Dutch);
     }
 
     /// The tray offers "Lock ZapFast" as soon as a password is set and stops
@@ -21170,11 +21980,14 @@ mod tests {
         app.notification_opens
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(crate::notify::NotificationTarget {
-                account: crate::model::AccountId::first(),
-                chat: chat.into(),
-                message: Some("secret".into()),
-            });
+            .push(
+                crate::notify::NotificationTarget {
+                    account: crate::model::AccountId::first(),
+                    chat: chat.into(),
+                    message: Some("secret".into()),
+                }
+                .into(),
+            );
 
         app.handle_notification_opens();
         app.apply_actions(&ctx);
@@ -21196,11 +22009,14 @@ mod tests {
         app.notification_opens
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(crate::notify::NotificationTarget {
-                account: crate::model::AccountId::first(),
-                chat: chat.into(),
-                message: Some("second".into()),
-            });
+            .push(
+                crate::notify::NotificationTarget {
+                    account: crate::model::AccountId::first(),
+                    chat: chat.into(),
+                    message: Some("second".into()),
+                }
+                .into(),
+            );
 
         app.handle_notification_opens();
         app.apply_actions(&ctx);
@@ -22091,6 +22907,50 @@ mod tests {
     }
 
     #[test]
+    fn picked_contacts_go_out_as_cards_with_their_names_and_numbers() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "15550009999@s.whatsapp.net";
+        let ada = "15550001111@s.whatsapp.net";
+        app.contacts.insert(
+            ada.into(),
+            Contact {
+                id: ada.into(),
+                full_name: Some("Ada".into()),
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+        app.apply(Action::ShowDialog(Dialog::ShareContacts(chat.into())), &ctx);
+        app.apply(Action::ToggleSharedContact(ada.into()), &ctx);
+        app.apply(Action::ToggleSharedContact("lid-only@lid".into()), &ctx);
+        app.apply(Action::ToggleSharedContact("lid-only@lid".into()), &ctx);
+        assert_eq!(
+            app.shared_contacts,
+            vec![ada.to_owned()],
+            "a second click unpicks"
+        );
+        app.apply(
+            Action::SendContacts {
+                chat: chat.into(),
+                contacts: app.shared_contacts.clone(),
+            },
+            &ctx,
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(sent.iter().any(|command| matches!(command,
+        Command::SendContacts { chat: to, contacts }
+            if to == chat && contacts == &[crate::model::SharedContact {
+                name: "Ada".into(),
+                phone: "15550001111".into(),
+            }])));
+        assert_eq!(app.dialog, None);
+        assert!(app.shared_contacts.is_empty());
+    }
+
+    #[test]
     fn sending_a_spot_closes_the_dialog_and_a_refusal_brings_it_back() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
@@ -22362,10 +23222,8 @@ mod tests {
             &ctx,
         );
         assert!(
-            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
-                command,
-                Command::SendFiles { caption: None, .. }
-            )),
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SendFiles { caption: None, .. })),
             "empty attachment caption stays None"
         );
     }
@@ -22380,7 +23238,10 @@ mod tests {
         app.broadcast.to.insert("ana@localhost".into());
         // A WhatsApp number never sends one.
         app.apply(Action::SendBroadcast, &ctx);
-        assert!(std::iter::from_fn(|| commands.try_recv().ok()).all(|command| !matches!(command, Command::XmppBroadcast { .. })));
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|command| !matches!(command, Command::XmppBroadcast { .. }))
+        );
         app.account_mut().settings.xmpp = Some(crate::settings::XmppAccount::default());
         app.account_mut().settings.attendant_enabled = true;
         app.account_mut().settings.attendant_name = "Carlos".into();
@@ -25253,7 +26114,11 @@ mod tests {
         for full in [false, true] {
             assert!(matches!(
                 commands.try_recv(),
-                Ok(Command::FetchAvatar { id, full: asked }) if id == group && asked == full
+                Ok(Command::FetchAvatar {
+                    id,
+                    full: asked,
+                    force: false,
+                }) if id == group && asked == full
             ));
         }
         assert_eq!(app.avatar(group), None);
@@ -25261,6 +26126,65 @@ mod tests {
         assert!(
             commands.try_recv().is_err(),
             "a picture already asked for is not asked for again"
+        );
+    }
+
+    /// Opening a chat asks WhatsApp for a picture whose cached copy is old,
+    /// and a second open asks nothing until the interval has passed (#1062).
+    #[test]
+    fn opening_a_chat_revalidates_an_old_picture_once() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let dir = tempfile::tempdir().unwrap();
+        let chat = "fixture@g.us";
+        let path = dir.path().join("fixture.jpg");
+        std::fs::write(&path, b"picture").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60),
+            )
+            .unwrap();
+        app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+        app.avatars.insert(chat.into(), Some(path.clone()));
+        let ctx = egui::Context::default();
+        let requests = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::FetchAvatar { id, full, force } => Some((id, full, force)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        app.apply(Action::OpenChat(chat.into()), &ctx);
+        assert_eq!(
+            requests(&mut commands),
+            [(chat.to_owned(), false, true)],
+            "opening the chat asks for the old picture again"
+        );
+        // The cached copy arrives first, as a forced lookup shows it.
+        events
+            .send(Event::Avatar {
+                id: chat.into(),
+                full: false,
+                path: Some(path.clone()),
+            })
+            .unwrap();
+        app.handle_events();
+        app.apply(Action::OpenChat(chat.into()), &ctx);
+        assert_eq!(
+            requests(&mut commands),
+            [],
+            "a second open within the interval asks nothing"
+        );
+        app.apply(Action::OpenInfo(chat.into()), &ctx);
+        assert_eq!(
+            requests(&mut commands),
+            [(chat.to_owned(), true, true)],
+            "the info panel asks for the full-size picture"
         );
     }
 
@@ -27315,6 +28239,18 @@ mod name_tests {
         assert_eq!(app.display_name(hidden), masked);
     }
 
+    /// What we ourselves are called reads in the interface's language, as the
+    /// rest of the list does: Dutch reads "Jij" where it read "You" (#1150).
+    #[test]
+    fn our_own_name_reads_in_the_interface_language() {
+        let mut app = app();
+        let me = app.me.clone().expect("the account's own id");
+        app.locale = crate::i18n::Locale::Dutch;
+        let you = crate::i18n::gettext(app.locale, "You");
+        assert_ne!(you, "You", "the catalog translates the name");
+        assert_eq!(app.display_name_or(&me, None), you);
+    }
+
     #[test]
     fn group_members_go_by_their_whole_saved_first_name() {
         let mut app = app();
@@ -27499,6 +28435,20 @@ mod name_tests {
         assert_eq!(app.chat_title_of(&chat.id), app.participant_names(&chat));
         assert_eq!(app.chat_title_of(&chat.id), "Ada, You");
         assert_eq!(app.chat_title_of("gone@g.us"), "Unknown");
+    }
+
+    /// An AI bot's chat is titled by the name its profile gave, and before
+    /// that by a generic label, never "Unknown" or its bare id (#1243).
+    #[test]
+    fn a_bot_chat_is_never_titled_unknown() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats
+            .push(Chat::new(id.into(), "1807000000000001".into()));
+        assert_eq!(app.chat_title_of(id), "AI assistant");
+        assert_eq!(app.display_name("1807000000000002@bot"), "AI assistant");
+        app.chats.last_mut().unwrap().name = "Fixture AI".into();
+        assert_eq!(app.chat_title_of(id), "Fixture AI");
     }
 
     #[test]
@@ -27985,14 +28935,14 @@ mod app_lock_tests {
         assert_eq!(app.page, Page::Chats);
         assert_eq!(app.dialog, None);
 
-        app.notification_opens
-            .lock()
-            .unwrap()
-            .push(crate::notify::NotificationTarget {
+        app.notification_opens.lock().unwrap().push(
+            crate::notify::NotificationTarget {
                 account: crate::model::AccountId::first(),
                 chat: CHAT.into(),
                 message: Some("m1".into()),
-            });
+            }
+            .into(),
+        );
         app.handle_notification_opens();
         app.apply_actions(&ctx);
         assert_eq!(app.open_chat, None, "not while locked");

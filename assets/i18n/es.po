@@ -855,6 +855,18 @@ msgstr "Abrir archivo"
 msgid "Copy image"
 msgstr "Copiar imagen"
 
+msgid "Print"
+msgstr "Imprimir"
+
+msgid "Sent to the printer"
+msgstr "Enviado a la impresora"
+
+msgid "Send contacts"
+msgstr "Enviar contactos"
+
+msgid "Send {count}"
+msgstr "Enviar {count}"
+
 #: src/ui/conversation.rs:7035 src/ui/conversation.rs:7586
 #: src/ui/image_preview.rs:444 src/ui/image_preview.rs:629
 msgid "Save as…"

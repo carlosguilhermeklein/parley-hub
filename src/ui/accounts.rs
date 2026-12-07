@@ -31,13 +31,25 @@ pub fn button_id() -> egui::Id {
 pub fn avatar_button(app: &mut App, ui: &mut egui::Ui, size: f32) -> egui::Response {
     let palette = app.palette;
     let me = app.me.clone().unwrap_or_default();
-    let name = app.me_name.clone().unwrap_or_else(|| "You".to_owned());
+    let name = app
+        .me_name
+        .clone()
+        .unwrap_or_else(|| gettext(app.locale, "You").into_owned());
     let picture = app.avatar(&me);
     let label = gettext(app.locale, "Switch account");
     let logo = account_logo(app.is_xmpp(), app.is_teams(), picture.is_some());
     let response = ui
         .push_id(button_id(), |ui| {
-            clickable_account(ui, &palette, &name, &me, size, picture.as_deref(), logo, &label)
+            clickable_account(
+                ui,
+                &palette,
+                &name,
+                &me,
+                size,
+                picture.as_deref(),
+                logo,
+                &label,
+            )
         })
         .inner;
     #[cfg(any(test, feature = "demo"))]
@@ -186,7 +198,16 @@ pub fn account_circles(app: &mut App, ui: &mut egui::Ui, size: f32) {
         let unread = account.unread_chat_count() > 0;
         let response = ui
             .push_id(("account-circle", id.as_str()), |ui| {
-                clickable_account(ui, &palette, &label, &me, size, picture.as_deref(), logo, &label)
+                clickable_account(
+                    ui,
+                    &palette,
+                    &label,
+                    &me,
+                    size,
+                    picture.as_deref(),
+                    logo,
+                    &label,
+                )
             })
             .inner;
         if unread {
@@ -232,7 +253,12 @@ pub fn add_button(app: &mut App, ui: &mut egui::Ui, size: f32) {
         .id(response.id.with("add-account"))
         .frame(widgets::menu_frame(&palette))
         .show(|ui| {
-            if widgets::menu_item(ui, &palette, Some(Icon::Plus), &gettext(app.locale, "Add account")) {
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &gettext(app.locale, "Add account"),
+            ) {
                 app.actions.push(Action::AddAccount);
             }
             if widgets::menu_item(

@@ -71,6 +71,8 @@ pub enum Locale {
     Indonesian,
     #[serde(rename = "jv")]
     Javanese,
+    #[serde(rename = "su")]
+    Sundanese,
     #[serde(rename = "nl")]
     Dutch,
     #[serde(rename = "pl")]
@@ -79,7 +81,7 @@ pub enum Locale {
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 15] = [
+    pub const ALL: [Locale; 16] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
@@ -93,6 +95,7 @@ impl Locale {
         Self::Turkish,
         Self::Indonesian,
         Self::Javanese,
+        Self::Sundanese,
         Self::Dutch,
         Self::Polish,
     ];
@@ -113,6 +116,7 @@ impl Locale {
             Self::Turkish => "Türkçe",
             Self::Indonesian => "Bahasa Indonesia",
             Self::Javanese => "Basa Jawa",
+            Self::Sundanese => "Basa Sunda",
             Self::Dutch => "Nederlands",
             Self::Polish => "Polski",
         }
@@ -147,6 +151,7 @@ impl Locale {
             "tr" => Self::Turkish,
             "id" => Self::Indonesian,
             "jv" => Self::Javanese,
+            "su" => Self::Sundanese,
             "nl" => Self::Dutch,
             "pl" => Self::Polish,
             "zh" => match (tag.script.as_deref(), tag.region.as_deref()) {
@@ -183,6 +188,7 @@ impl fastframe_i18n::Locale for Locale {
             Self::Turkish => Some(&tr::Translator),
             Self::Indonesian => Some(&id::Translator),
             Self::Javanese => Some(&jv::Translator),
+            Self::Sundanese => Some(&su::Translator),
             Self::Dutch => Some(&nl::Translator),
             Self::Polish => Some(&pl::Translator),
             Self::English => None,
@@ -396,6 +402,8 @@ mod tests {
         assert_eq!(Locale::from_system("id"), Some(Locale::Indonesian));
         assert_eq!(Locale::from_system("jv-ID"), Some(Locale::Javanese));
         assert_eq!(Locale::from_system("jv"), Some(Locale::Javanese));
+        assert_eq!(Locale::from_system("su-ID"), Some(Locale::Sundanese));
+        assert_eq!(Locale::from_system("su"), Some(Locale::Sundanese));
         assert_eq!(Locale::from_system("en-US"), Some(Locale::English));
         assert_eq!(Locale::from_system("ja-JP"), None);
         assert_eq!(Locale::default(), Locale::English);
@@ -440,7 +448,10 @@ mod tests {
 
     #[test]
     fn the_app_name_is_parley_hub_in_every_language() {
-        assert_eq!(gettext(Locale::English, "ZapFast is locked"), "Parley Hub is locked");
+        assert_eq!(
+            gettext(Locale::English, "ZapFast is locked"),
+            "Parley Hub is locked"
+        );
         assert_eq!(
             gettext(Locale::PortugueseBrazil, "ZapFast is locked"),
             "O Parley Hub está bloqueado"
@@ -497,6 +508,11 @@ mod tests {
                 Locale::Javanese,
                 "Wangsuli kanthi pribadi",
                 "Pesen grup asli ora kasedhiya",
+            ),
+            (
+                Locale::Sundanese,
+                "Waler sacara pribadi",
+                "Pesen grup asli teu sadia",
             ),
             (
                 Locale::Turkish,
@@ -819,6 +835,26 @@ mod tests {
         for (count, expected) in [(1, "{} anggota"), (2, "{} anggota"), (5, "{} anggota")] {
             assert_eq!(
                 ngettext(Locale::Javanese, "{} member", "{} members", count),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn sundanese_catalog_translates() {
+        assert_eq!(gettext(Locale::Sundanese, "Chats"), "Obrolan");
+        assert_eq!(gettext(Locale::Sundanese, "Search"), "Teangan");
+        assert_eq!(gettext(Locale::Sundanese, "Settings"), "Setelan");
+        assert_eq!(gettext(Locale::Sundanese, "Type a message"), "Ketik pesen");
+        assert_eq!(gettext(Locale::Sundanese, "Monday"), "Senen");
+        assert_eq!(gettext(Locale::Sundanese, "Yesterday"), "Kamari");
+    }
+
+    #[test]
+    fn sundanese_plural_rules_cover_singular_and_plural() {
+        for (count, expected) in [(1, "{} anggota"), (2, "{} anggota"), (5, "{} anggota")] {
+            assert_eq!(
+                ngettext(Locale::Sundanese, "{} member", "{} members", count),
                 expected
             );
         }

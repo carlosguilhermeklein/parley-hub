@@ -539,6 +539,7 @@ impl App {
         self.call_notified = Some(call.generation);
         self.wants_attention = true;
         self.notifications.show(
+            self.locale,
             title,
             body,
             picture,
@@ -599,6 +600,7 @@ impl App {
         let sound = notification_sound(&self.settings, chat_sound, group, false);
         let waker = self.waker.clone();
         self.notifications.show(
+            self.locale,
             title,
             body,
             picture,
@@ -1041,8 +1043,7 @@ mod tests {
                 .any(|command| matches!(command, Command::DeclineCall)),
             "nothing is declined: {sent:?}"
         );
-        let said =
-            "Ada is calling Book club. Parley Hub can't join group calls yet: answer on your phone.";
+        let said = "Ada is calling Book club. Parley Hub can't join group calls yet: answer on your phone.";
         assert_eq!(app.notifications.shown.len(), 1);
         assert_eq!(app.notifications.shown[0].title, "Book club");
         assert_eq!(app.notifications.shown[0].body, said);
@@ -1076,10 +1077,8 @@ mod tests {
         assert!(sent(&mut commands).is_empty());
         assert!(app.call.is_none());
         assert!(
-            app.toasts
-                .iter()
-                .any(|toast| toast.message
-                    == crate::i18n::gettext(app.locale, crate::calls::CALL_LINKS_OFF))
+            app.toasts.iter().any(|toast| toast.message
+                == crate::i18n::gettext(app.locale, crate::calls::CALL_LINKS_OFF))
         );
     }
 

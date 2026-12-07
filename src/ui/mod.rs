@@ -3,13 +3,12 @@
 pub mod accounts;
 mod attachment_preview;
 mod blocking;
+mod broadcast;
 pub mod call;
 pub mod calls;
 mod chat_export;
 pub mod chats;
-mod broadcast;
 mod contacts;
-mod teams;
 pub mod conversation;
 pub mod dialogs;
 pub(crate) mod focus;
@@ -31,6 +30,8 @@ pub mod picker;
 pub mod polls;
 pub mod rail;
 pub mod settings;
+pub mod share_contacts;
+mod teams;
 pub mod update;
 mod voice_bar;
 pub mod widgets;
@@ -211,9 +212,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                 // The open chat stays beside the call history, and beside
                 // Spark's contacts and Teams' channels and activity, which
                 // have no page of their own.
-                Page::Calls
-                    if app.current_chat().is_some() || app.is_xmpp() || app.is_teams() =>
-                {
+                Page::Calls if app.current_chat().is_some() || app.is_xmpp() || app.is_teams() => {
                     conversation::show(app, ui)
                 }
                 Page::Calls => {

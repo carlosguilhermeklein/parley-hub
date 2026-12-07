@@ -85,7 +85,11 @@ fn activity(app: &mut App, ui: &mut egui::Ui) {
         .cloned()
         .collect();
     if items.is_empty() {
-        empty(app, ui, "No activity yet. Mentions, replies and reactions appear here.");
+        empty(
+            app,
+            ui,
+            "No activity yet. Mentions, replies and reactions appear here.",
+        );
         return;
     }
     egui::ScrollArea::vertical()
@@ -100,7 +104,11 @@ fn activity(app: &mut App, ui: &mut egui::Ui) {
                 };
                 let open = app.open_chat.as_deref() == Some(item.chat.as_str());
                 if row(app, ui, &title, Some(&item.preview), open, !item.read) {
-                    let name = if item.place.is_empty() { item.who } else { item.place };
+                    let name = if item.place.is_empty() {
+                        item.who
+                    } else {
+                        item.place
+                    };
                     app.actions.push(Action::StartChat {
                         id: item.chat,
                         name,
@@ -123,7 +131,8 @@ fn row(
 ) -> bool {
     let palette = app.palette;
     let height = if detail.is_some() { 52.0 } else { 34.0 };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let label = match detail {
         Some(detail) => format!("{title}: {detail}"),
         None => title.to_owned(),
@@ -136,19 +145,40 @@ fn row(
             painter.rect_filled(rect, 8.0, palette.surface_hover);
         }
         if unread {
-            painter.circle_filled(pos2(rect.left() + 8.0, rect.center().y), 4.0, palette.accent);
+            painter.circle_filled(
+                pos2(rect.left() + 8.0, rect.center().y),
+                4.0,
+                palette.accent,
+            );
         }
         let left = rect.left() + 18.0;
         let width = (rect.width() - 26.0).max(0.0);
-        let title_y = if detail.is_some() { rect.top() + 17.0 } else { rect.center().y };
+        let title_y = if detail.is_some() {
+            rect.top() + 17.0
+        } else {
+            rect.center().y
+        };
         let title = super::widgets::line(ui, title, theme::medium(14.0), palette.text, width, 1);
         title.paint(ui, pos2(left, title_y - title.size().y / 2.0), palette.text);
         if let Some(detail) = detail {
-            let detail = super::widgets::line(ui, detail, theme::regular(12.5), palette.secondary, width, 1);
-            detail.paint(ui, pos2(left, rect.top() + 36.0 - detail.size().y / 2.0), palette.secondary);
+            let detail = super::widgets::line(
+                ui,
+                detail,
+                theme::regular(12.5),
+                palette.secondary,
+                width,
+                1,
+            );
+            detail.paint(
+                ui,
+                pos2(left, rect.top() + 36.0 - detail.size().y / 2.0),
+                palette.secondary,
+            );
         }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 #[cfg(test)]
@@ -158,7 +188,10 @@ mod tests {
     #[test]
     fn channels_are_found_by_team_or_channel_name() {
         let teams = vec![
-            ("TI".to_owned(), vec![("19:a@thread.tacv2".to_owned(), "Geral".to_owned())]),
+            (
+                "TI".to_owned(),
+                vec![("19:a@thread.tacv2".to_owned(), "Geral".to_owned())],
+            ),
             (
                 "Comercial".to_owned(),
                 vec![
@@ -172,6 +205,10 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "Comercial");
         assert_eq!(found[0].1.len(), 1);
-        assert_eq!(matching(&teams, "ti")[0].1.len(), 1, "a team's name keeps all its channels");
+        assert_eq!(
+            matching(&teams, "ti")[0].1.len(),
+            1,
+            "a team's name keeps all its channels"
+        );
     }
 }
