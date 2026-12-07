@@ -1161,6 +1161,12 @@ msgstr "新建通话"
 msgid "Search contacts"
 msgstr "搜索联系人"
 
+msgid "Search members"
+msgstr ""
+
+msgid "No matching members"
+msgstr ""
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "新建群组"
@@ -4026,3 +4032,21 @@ msgstr "回车发送"
 
 #~ msgid "Next pinned message"
 #~ msgstr "下一条置顶消息"
+
+msgid "Members ({})"
+msgstr ""
+
+msgid "Muted"
+msgstr ""
+
+msgid "Muted until {}"
+msgstr ""
+
+msgid "Pin"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Add to contacts"
+msgstr ""

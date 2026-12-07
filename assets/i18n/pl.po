@@ -1126,6 +1126,12 @@ msgstr "Nowy czat"
 msgid "Search contacts"
 msgstr "Szukaj kontaktów"
 
+msgid "Search members"
+msgstr ""
+
+msgid "No matching members"
+msgstr ""
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "Nowa grupa"
@@ -4274,3 +4280,21 @@ msgstr "listopada"
 msgctxt "month in a date"
 msgid "December"
 msgstr "grudnia"
+
+msgid "Members ({})"
+msgstr ""
+
+msgid "Muted"
+msgstr ""
+
+msgid "Muted until {}"
+msgstr ""
+
+msgid "Pin"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Add to contacts"
+msgstr ""

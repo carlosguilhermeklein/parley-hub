@@ -1155,6 +1155,12 @@ msgstr "Nova conversa"
 msgid "Search contacts"
 msgstr "Pesquisar contactos"
 
+msgid "Search members"
+msgstr "Pesquisar membros"
+
+msgid "No matching members"
+msgstr "Nenhum membro encontrado"
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "Novo grupo"
@@ -4034,3 +4040,21 @@ msgstr "reproduzida"
 #: src/a11y.rs:362
 msgid "not sent"
 msgstr "não enviada"
+
+msgid "Members ({})"
+msgstr "Membros ({})"
+
+msgid "Muted"
+msgstr "Silenciada"
+
+msgid "Muted until {}"
+msgstr "Silenciada até {}"
+
+msgid "Pin"
+msgstr "Fixar"
+
+msgid "Rename"
+msgstr "Renomear"
+
+msgid "Add to contacts"
+msgstr "Adicionar aos contactos"

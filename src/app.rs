@@ -587,6 +587,8 @@ pub struct App {
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
+    /// The group panel's member search: the group it was typed in, and the text.
+    pub(crate) info_member_search: (ChatId, String),
     /// The shown group's invite link, asked for when its row is drawn and
     /// dropped with the panel: it is a secret, never kept longer.
     pub info_invite: Option<(ChatId, crate::group_admin::LinkState)>,
@@ -1670,6 +1672,7 @@ impl App {
             info_media_request: 0,
             info_media_failed: false,
             info_members: None,
+            info_member_search: Default::default(),
             info_invite: None,
             info_focus: None,
             chat_search: String::new(),

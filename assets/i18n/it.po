@@ -1184,6 +1184,12 @@ msgstr "Nuova chiamata"
 msgid "Search contacts"
 msgstr "Cerca contatti"
 
+msgid "Search members"
+msgstr ""
+
+msgid "No matching members"
+msgstr ""
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "Nuovo gruppo"
@@ -4136,3 +4142,21 @@ msgstr "Invio invia"
 
 #~ msgid "Next pinned message"
 #~ msgstr "Messaggio fissato successivo"
+
+msgid "Members ({})"
+msgstr ""
+
+msgid "Muted"
+msgstr ""
+
+msgid "Muted until {}"
+msgstr ""
+
+msgid "Pin"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Add to contacts"
+msgstr ""

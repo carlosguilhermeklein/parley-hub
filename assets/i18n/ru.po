@@ -1188,6 +1188,12 @@ msgstr "Новый звонок"
 msgid "Search contacts"
 msgstr "Поиск контактов"
 
+msgid "Search members"
+msgstr ""
+
+msgid "No matching members"
+msgstr ""
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "Новая группа"
@@ -4160,3 +4166,21 @@ msgstr "Enter отправляет"
 
 #~ msgid "Next pinned message"
 #~ msgstr "Следующее закреплённое сообщение"
+
+msgid "Members ({})"
+msgstr ""
+
+msgid "Muted"
+msgstr ""
+
+msgid "Muted until {}"
+msgstr ""
+
+msgid "Pin"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Add to contacts"
+msgstr ""

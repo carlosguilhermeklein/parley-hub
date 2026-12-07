@@ -489,7 +489,7 @@ msgstr ""
 
 #: src/ui/chats.rs:2109 src/ui/conversation.rs:673
 msgid "Unpin"
-msgstr ""
+msgstr "Desafixar"
 
 #: src/ui/chats.rs:2111 src/ui/conversation.rs:675
 msgid "Pin to top"
@@ -1181,6 +1181,12 @@ msgstr "Nova chamada"
 msgid "Search contacts"
 msgstr "Pesquisar contatos"
 
+msgid "Search members"
+msgstr "Pesquisar membros"
+
+msgid "No matching members"
+msgstr "Nenhum membro encontrado"
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "Novo grupo"
@@ -1540,7 +1546,7 @@ msgstr ""
 
 #: src/ui/dialogs.rs:1674 src/ui/info.rs:1770
 msgid "Reset link"
-msgstr ""
+msgstr "Redefinir link"
 
 #: src/ui/dialogs.rs:1691
 msgid "Remove from the group?"
@@ -3396,20 +3402,20 @@ msgstr "Editar nome do grupo"
 
 #: src/ui/info.rs:728 src/ui/info.rs:1853
 msgid "Group permissions"
-msgstr ""
+msgstr "Permissões do grupo"
 
 #: src/ui/info.rs:903 src/ui/new_group.rs:76
 msgid "Add members"
-msgstr ""
+msgstr "Adicionar membros"
 
 #: src/ui/info.rs:957
 #, rust-format
 msgid "Options for {name}"
-msgstr ""
+msgstr "Opções de {name}"
 
 #: src/ui/info.rs:1009
 msgid "Group admin"
-msgstr ""
+msgstr "Admin do grupo"
 
 #: src/ui/info.rs:1137
 #, rust-format
@@ -3476,35 +3482,35 @@ msgstr "Links"
 
 #: src/ui/info.rs:1708
 msgid "Invite via link"
-msgstr ""
+msgstr "Convidar via link"
 
 #: src/ui/info.rs:1718
 msgid "Getting the link…"
-msgstr ""
+msgstr "Obtendo o link…"
 
 #: src/ui/info.rs:1755
 msgid "Copy link"
-msgstr ""
+msgstr "Copiar link"
 
 #: src/ui/info.rs:1819
 msgid "Make group admin"
-msgstr ""
+msgstr "Tornar admin do grupo"
 
 #: src/ui/info.rs:1823
 msgid "Dismiss as admin"
-msgstr ""
+msgstr "Remover como admin"
 
 #: src/ui/info.rs:1827
 msgid "Remove from group"
-msgstr ""
+msgstr "Remover do grupo"
 
 #: src/ui/info.rs:1892
 msgid "Admins can:"
-msgstr ""
+msgstr "Os admins podem:"
 
 #: src/ui/info.rs:1894
 msgid "Members can:"
-msgstr ""
+msgstr "Os membros podem:"
 
 #: src/ui/info.rs:2037
 msgid "Change group photo"
@@ -4382,3 +4388,21 @@ msgstr "Baixando anexo para encaminhar…"
 #, rust-format
 msgid "Forwarded to {account}."
 msgstr "Encaminhado para {account}."
+
+msgid "Members ({})"
+msgstr "Membros ({})"
+
+msgid "Muted"
+msgstr "Silenciada"
+
+msgid "Muted until {}"
+msgstr "Silenciada até {}"
+
+msgid "Pin"
+msgstr "Fixar"
+
+msgid "Rename"
+msgstr "Renomear"
+
+msgid "Add to contacts"
+msgstr "Adicionar aos contatos"

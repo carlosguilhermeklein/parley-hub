@@ -1132,6 +1132,12 @@ msgstr ""
 msgid "Search contacts"
 msgstr ""
 
+msgid "Search members"
+msgstr ""
+
+msgid "No matching members"
+msgstr ""
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr ""
@@ -3882,4 +3888,22 @@ msgstr ""
 
 #: src/a11y.rs:362
 msgid "not sent"
+msgstr ""
+
+msgid "Members ({})"
+msgstr ""
+
+msgid "Muted"
+msgstr ""
+
+msgid "Muted until {}"
+msgstr ""
+
+msgid "Pin"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Add to contacts"
 msgstr ""

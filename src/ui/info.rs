@@ -931,6 +931,26 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
     }
 }
 
+/// How tall a member's row is: a picture, the name and the number under it.
+const MEMBER_ROW_HEIGHT: f32 = 44.0;
+
+/// From how many members the list offers a search.
+const MEMBER_SEARCH_FROM: usize = 8;
+
+/// Whether a member is found by `needle` (a [`crate::util::search_key`]):
+/// by name, or by the digits of their number. An empty needle finds everyone.
+fn member_matches(member: &str, name: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if crate::util::search_matches(&crate::util::search_key(name), needle) {
+        return true;
+    }
+    let digits: String = needle.chars().filter(char::is_ascii_digit).collect();
+    !digits.is_empty()
+        && crate::model::phone_of(member).is_some_and(|phone| phone.contains(&digits))
+}
+
 /// The group's members, each opening their own panel. They are sorted once
 /// per change of the chat list or the contacts, not every frame.
 fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: f32) {
@@ -965,6 +985,38 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         invite_link(app, ui, id, shown.can_manage);
         ui.add_space(4.0);
     }
+    // A big group is found by name or number, as on the phone.
+    if app.info_member_search.0 != id {
+        app.info_member_search = (id.to_owned(), String::new());
+    }
+    if members.len() > MEMBER_SEARCH_FROM {
+        let hint = crate::i18n::gettext(app.locale, "Search members");
+        let width = ui.available_width();
+        widgets::search_field(
+            ui,
+            app.locale,
+            &palette,
+            egui::Id::unique("info-member-search"),
+            &mut app.info_member_search.1,
+            &hint,
+            width,
+        );
+        ui.add_space(6.0);
+    }
+    let needle = crate::util::search_key(app.info_member_search.1.trim());
+    let found: Vec<&(String, String)> = members
+        .iter()
+        .filter(|(member, name)| member_matches(member, name, &needle))
+        .collect();
+    if found.is_empty() {
+        theme::text(
+            ui,
+            crate::i18n::gettext(app.locale, "No matching members"),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+        ui.add_space(4.0);
+    }
     let roles = app
         .chat(id)
         .map(crate::group_admin::Roles::of)
@@ -974,10 +1026,10 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
     let locale = app.locale;
     let mut chosen: Option<(String, crate::group_admin::MemberChange)> = None;
     // Limit the visible rows because groups can have thousands of members.
-    let row_height = 30.0;
+    let row_height = MEMBER_ROW_HEIGHT;
     let rows = ((window - photo - 300.0) / row_height)
         .floor()
-        .clamp(2.0, 8.0);
+        .clamp(5.0, 12.0);
     let mut open = None;
     // `show_rows` reads the spacing from outside its closure.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -985,8 +1037,8 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         .id_salt(("members", id))
         .max_height(row_height * rows)
         .auto_shrink([false, true])
-        .show_rows(ui, row_height, members.len(), |ui, range| {
-            for (member, name) in &members[range] {
+        .show_rows(ui, row_height, found.len(), |ui, range| {
+            for (member, name) in found[range].iter().copied() {
                 let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), row_height),
                     egui::Sense::click(),
@@ -1028,8 +1080,8 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                     }
                     let picture = app.avatar(member);
                     let avatar = egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 16.0, rect.center().y),
-                        egui::Vec2::splat(24.0),
+                        egui::pos2(rect.left() + 22.0, rect.center().y),
+                        egui::Vec2::splat(36.0),
                     );
                     widgets::paint_avatar(
                         ui,
@@ -1078,19 +1130,33 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                         tag.paint(ui, pill.min + vec2(6.0, 2.0), palette.accent);
                         end = pill.left() - 6.0;
                     }
-                    let line = widgets::line(
-                        ui,
-                        name,
-                        theme::regular(13.0),
-                        palette.text,
-                        (end - rect.left() - 34.0).max(20.0),
-                        1,
-                    );
-                    line.paint(
-                        ui,
-                        egui::pos2(rect.left() + 34.0, rect.center().y - line.size().y / 2.0),
-                        palette.text,
-                    );
+                    // The name, and under it the number when the name is not one.
+                    let width = (end - rect.left() - 52.0).max(20.0);
+                    let line =
+                        widgets::line(ui, name, theme::regular(14.0), palette.text, width, 1);
+                    let number = crate::model::phone_of(member)
+                        .filter(|_| !name.starts_with('+'))
+                        .map(|phone| {
+                            widgets::line(
+                                ui,
+                                &crate::util::phone(phone),
+                                theme::regular(12.0),
+                                palette.secondary,
+                                width,
+                                1,
+                            )
+                        });
+                    let height =
+                        line.size().y + number.as_ref().map_or(0.0, |number| number.size().y);
+                    let top = rect.center().y - height / 2.0;
+                    line.paint(ui, egui::pos2(rect.left() + 52.0, top), palette.text);
+                    if let Some(number) = number {
+                        number.paint(
+                            ui,
+                            egui::pos2(rect.left() + 52.0, top + line.size().y),
+                            palette.secondary,
+                        );
+                    }
                 }
                 // The menu opens from its button or a right-click on the row.
                 if let Some(more) = &more {
@@ -2513,5 +2579,24 @@ mod tests {
             .collect();
         assert_eq!(names, ["alpha", "Zeta"]);
         assert!(super::groups_in_common(&app, "9@s.whatsapp.net").is_empty());
+    }
+
+    /// A member is found by any part of the name, accents and case aside,
+    /// or by digits of the number, typed with or without spaces.
+    #[test]
+    fn members_are_found_by_name_or_number() {
+        let found = |needle: &str| {
+            let needle = crate::util::search_key(needle);
+            super::member_matches("5511987654321@s.whatsapp.net", "~Djé Souza", &needle)
+        };
+        assert!(found(""));
+        assert!(found("dje"));
+        assert!(found("SOUZA"));
+        assert!(found("98765"));
+        assert!(found("+55 11 9876"));
+        assert!(!found("maria"));
+        assert!(!found("12345"));
+        let digits = crate::util::search_key("123");
+        assert!(!super::member_matches("123456@lid", "Ana", &digits));
     }
 }

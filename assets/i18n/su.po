@@ -1104,6 +1104,12 @@ msgstr "Obrolan anyar"
 msgid "Search contacts"
 msgstr "Teangan kontak"
 
+msgid "Search members"
+msgstr ""
+
+msgid "No matching members"
+msgstr ""
+
 #: src/ui/dialogs.rs:512 src/ui/new_group.rs:292
 msgid "New group"
 msgstr "Grup anyar"
@@ -3756,3 +3762,21 @@ msgstr "diputer"
 #: src/a11y.rs:362
 msgid "not sent"
 msgstr "teu kakirim"
+
+msgid "Members ({})"
+msgstr ""
+
+msgid "Muted"
+msgstr ""
+
+msgid "Muted until {}"
+msgstr ""
+
+msgid "Pin"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Add to contacts"
+msgstr ""
