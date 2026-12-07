@@ -63,9 +63,9 @@ mod prefetch;
 mod star_recovery;
 mod sticker_pace;
 mod stickers;
+pub(crate) mod teams;
 #[cfg(test)]
 mod write_batching;
-pub(crate) mod teams;
 pub(crate) mod xmpp;
 
 use super::{
@@ -7442,6 +7442,7 @@ impl Worker {
             | Command::SendSticker { chat, .. }
             | Command::SendGif { chat, .. }
             | Command::SendLocation { chat, .. }
+            | Command::SendContacts { chat, .. }
             | Command::CreatePoll { chat, .. } => Some(chat),
             // A batch goes to every recipient or to none of them.
             Command::Forward { to_chats, .. } => to_chats
@@ -7567,6 +7568,7 @@ impl Worker {
                 longitude,
                 quoting,
             } => self.send_location(chat, latitude, longitude, quoting),
+            Command::SendContacts { chat, contacts } => self.send_contacts(chat, contacts),
             Command::ReplyInteractive {
                 chat,
                 message,
@@ -9990,6 +9992,52 @@ impl Worker {
             delivered_at: None,
             read_at: None,
             quoted: shown,
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        self.store_message(row, Some(message.encode_to_vec()), None);
+        tokio::spawn(send_outgoing(
+            client,
+            self.commands.clone(),
+            chat,
+            jid,
+            id,
+            message,
+            expiration,
+            None,
+        ));
+    }
+
+    /// Sends people as contact cards, stored like any outgoing message.
+    fn send_contacts(&mut self, chat: ChatId, contacts: Vec<crate::model::SharedContact>) {
+        if contacts.is_empty() {
+            return;
+        }
+        let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
+            self.emit(Event::Error(
+                "Contacts not sent: ZapFast is not connected".into(),
+            ));
+            return;
+        };
+        let (mut message, content) = outgoing_contacts(&contacts);
+        let expiration = self.apply_ephemeral(&chat, &mut message);
+        let id = client.generate_message_id().into_string();
+        let row = Message {
+            id: id.clone(),
+            chat: chat.clone(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            content,
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
             reactions: Vec::new(),
             history_order: None,
             edited: false,
@@ -12596,10 +12644,36 @@ async fn send_outgoing(
         if let Some(expiration) = ephemeral_expiration {
             options = options.with_ephemeral_expiration(expiration);
         }
-        client
-            .send(whatsapp_rust::SendRequest::new(&jid, message).with_options(options))
+        let first = client
+            .send(
+                whatsapp_rust::SendRequest::new(&jid, message.clone())
+                    .with_options(options.clone()),
+            )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string());
+        match first {
+            Err(error) if !jid.is_group() && stale_primary_identity(&error) => {
+                // The contact's phone has a new identity key (a reinstall or a
+                // new phone) and whatsapp-rust refuses to replace the one it
+                // stored while setting up their other devices, until the
+                // contact writes first. Forget the stored identity and its
+                // session, as WhatsApp Web's deleteRemoteSession does, so the
+                // next attempt learns the current key from the server.
+                log::warn!("a contact's primary identity changed; resetting its session");
+                client
+                    .signal()
+                    .delete_sessions(&[jid.to_non_ad()])
+                    .await
+                    .map_err(|_| error.clone())?;
+                client
+                    .send(whatsapp_rust::SendRequest::new(&jid, message).with_options(options))
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            other => {
+                other?;
+            }
+        }
         Ok(())
     }
     .await;
@@ -12611,6 +12685,12 @@ async fn send_outgoing(
         id,
         error: result.err(),
     });
+}
+
+/// Whether a send failed because the contact's phone identity changed while
+/// whatsapp-rust was setting up a session with one of their other devices.
+fn stale_primary_identity(error: &str) -> bool {
+    error.contains("primary identity changed during companion bootstrap")
 }
 
 fn forwarded_row(
@@ -13011,6 +13091,40 @@ fn outgoing_location(
         let _ = message.set_context_info(context);
     }
     message
+}
+
+/// One contact card, or several in one message, as WhatsApp's phones send
+/// them, with the content the archive shows for it.
+fn outgoing_contacts(contacts: &[crate::model::SharedContact]) -> (wa::Message, Content) {
+    let card = |contact: &crate::model::SharedContact| {
+        let mut card = wa::message::ContactMessage::default();
+        card.display_name = Some(contact.name.clone());
+        card.vcard = Some(contact.vcard());
+        card
+    };
+    let mut message = wa::Message::default();
+    if let [contact] = contacts {
+        message.contact_message = MessageField::some(card(contact));
+        let content = Content::Contact {
+            display_name: contact.name.clone(),
+            vcard: contact.vcard(),
+        };
+        return (message, content);
+    }
+    let display_name = format!("{} contacts", contacts.len());
+    let mut array = wa::message::ContactsArrayMessage::default();
+    array.display_name = Some(display_name.clone());
+    array.contacts = contacts.iter().map(card).collect();
+    message.contacts_array_message = MessageField::some(array);
+    let content = Content::Contact {
+        display_name,
+        vcard: contacts
+            .iter()
+            .map(crate::model::SharedContact::vcard)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    (message, content)
 }
 
 /// Extracts quote and mention context from a message.
@@ -28352,6 +28466,65 @@ fn gif_next_offset(query: &str, offset: usize, count: usize, total: Option<u64>)
     let max = if query.trim().is_empty() { 499 } else { 4999 };
     (count > 0 && next <= max && total.map_or(count >= 24, |total| (next as u64) < total))
         .then_some(next)
+}
+
+#[cfg(test)]
+mod shared_contact_tests {
+    use super::*;
+    use crate::model::SharedContact;
+
+    fn ada() -> SharedContact {
+        SharedContact {
+            name: "Ada; Lovelace".into(),
+            phone: "15550001111".into(),
+        }
+    }
+
+    #[test]
+    fn one_contact_is_a_card_carrying_its_whatsapp_number() {
+        let (message, content) = outgoing_contacts(&[ada()]);
+        let card = message.contact_message.as_option().expect("a contact card");
+        assert_eq!(card.display_name.as_deref(), Some("Ada; Lovelace"));
+        let vcard = card.vcard.as_deref().unwrap();
+        assert!(vcard.contains("FN:Ada\\; Lovelace\n"));
+        assert!(vcard.contains("waid=15550001111:+15550001111"));
+        assert!(!message.contacts_array_message.is_set());
+        // The bubble shows what was sent, as parsing it back would.
+        assert_eq!(classify(&message), Some(content));
+    }
+
+    #[test]
+    fn several_contacts_go_in_one_message() {
+        let grace = SharedContact {
+            name: "Grace".into(),
+            phone: "15550002222".into(),
+        };
+        let (message, content) = outgoing_contacts(&[ada(), grace]);
+        let array = message
+            .contacts_array_message
+            .as_option()
+            .expect("an array of cards");
+        assert_eq!(array.contacts.len(), 2);
+        assert!(
+            matches!(content, Content::Contact { display_name, .. } if display_name == "2 contacts")
+        );
+    }
+}
+
+#[cfg(test)]
+mod stale_identity_tests {
+    use super::stale_primary_identity;
+
+    #[test]
+    fn only_the_companion_bootstrap_refusal_resets_a_session() {
+        assert!(stale_primary_identity(
+            "failed to prepare: primary identity changed during companion bootstrap"
+        ));
+        assert!(!stale_primary_identity(
+            "primary identity changed during ADV recovery"
+        ));
+        assert!(!stale_primary_identity("timed out"));
+    }
 }
 
 #[cfg(test)]

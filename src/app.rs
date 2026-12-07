@@ -2183,7 +2183,10 @@ impl App {
                 teams: kind == NewAccount::Teams,
                 ..crate::settings::AccountSettings::default()
             };
-            if let Err(error) = dirs.ensure().and_then(|()| settings.save(&dirs.settings_file())) {
+            if let Err(error) = dirs
+                .ensure()
+                .and_then(|()| settings.save(&dirs.settings_file()))
+            {
                 self.toast_error(format!("Could not add an account: {error}"));
                 return;
             }
@@ -7622,9 +7625,15 @@ impl App {
         });
         // Each network wears its own colour, so the account on screen reads at a glance.
         let palette = if self.is_teams() {
-            palette.with_accent(egui::Color32::from_rgb(0x62, 0x64, 0xa7), egui::Color32::from_rgb(0x7b, 0x7e, 0xc4))
+            palette.with_accent(
+                egui::Color32::from_rgb(0x62, 0x64, 0xa7),
+                egui::Color32::from_rgb(0x7b, 0x7e, 0xc4),
+            )
         } else if self.is_xmpp() {
-            palette.with_accent(egui::Color32::from_rgb(0xd9, 0x62, 0x0b), egui::Color32::from_rgb(0xe8, 0x7a, 0x2c))
+            palette.with_accent(
+                egui::Color32::from_rgb(0xd9, 0x62, 0x0b),
+                egui::Color32::from_rgb(0xe8, 0x7a, 0x2c),
+            )
         } else {
             palette
         };
@@ -7764,6 +7773,7 @@ impl App {
         let destination = match &action {
             Action::SendText { chat, .. }
             | Action::SendLocation { chat, .. }
+            | Action::SendContacts { chat, .. }
             | Action::ReplyInteractive { chat, .. }
             | Action::CreatePoll { chat, .. }
             | Action::VotePoll { chat, .. }
@@ -8053,6 +8063,31 @@ impl App {
                 self.send_location(chat, latitude, longitude, quoting);
                 self.reply_to = None;
                 self.location_draft.clear();
+                self.dialog = None;
+            }
+            Action::ToggleSharedContact(id) => {
+                if let Some(index) = self.shared_contacts.iter().position(|picked| picked == &id) {
+                    self.shared_contacts.remove(index);
+                } else if self.shared_contacts.len() < crate::model::SHARED_CONTACTS_LIMIT {
+                    self.shared_contacts.push(id);
+                }
+            }
+            Action::SendContacts { chat, contacts } => {
+                let contacts: Vec<_> = contacts
+                    .iter()
+                    .filter_map(|id| {
+                        let phone = crate::model::phone_of(id)?.to_owned();
+                        Some(crate::model::SharedContact {
+                            name: self.display_name(id),
+                            phone,
+                        })
+                    })
+                    .collect();
+                if !contacts.is_empty() {
+                    self.backend.send(Command::SendContacts { chat, contacts });
+                    self.follow_outgoing();
+                }
+                self.shared_contacts.clear();
                 self.dialog = None;
             }
             Action::RefreshPoll { chat, message } => {
@@ -8393,6 +8428,17 @@ impl App {
             Action::OpenFile(path) => self.open_in_another_app(path, |path| {
                 open::that_detached(path).map_err(|error| error.to_string())
             }),
+            Action::PrintFile(path) => {
+                let mut printed = false;
+                self.open_in_another_app(path, |path| {
+                    crate::print::print_file(path)
+                        .map(|()| printed = true)
+                        .map_err(|error| format!("could not print it: {error}"))
+                });
+                if printed {
+                    self.toast("Sent to the printer");
+                }
+            }
             Action::OpenLog(path) => self.backend.send(Command::OpenLog(path)),
             Action::ExportChat {
                 chat,
@@ -9693,6 +9739,10 @@ impl App {
                 }
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
+                }
+                if matches!(&dialog, Dialog::ShareContacts(_)) {
+                    self.shared_contacts.clear();
+                    self.shared_contacts_search.clear();
                 }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
@@ -22091,6 +22141,50 @@ mod tests {
     }
 
     #[test]
+    fn picked_contacts_go_out_as_cards_with_their_names_and_numbers() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "15550009999@s.whatsapp.net";
+        let ada = "15550001111@s.whatsapp.net";
+        app.contacts.insert(
+            ada.into(),
+            Contact {
+                id: ada.into(),
+                full_name: Some("Ada".into()),
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+        app.apply(Action::ShowDialog(Dialog::ShareContacts(chat.into())), &ctx);
+        app.apply(Action::ToggleSharedContact(ada.into()), &ctx);
+        app.apply(Action::ToggleSharedContact("lid-only@lid".into()), &ctx);
+        app.apply(Action::ToggleSharedContact("lid-only@lid".into()), &ctx);
+        assert_eq!(
+            app.shared_contacts,
+            vec![ada.to_owned()],
+            "a second click unpicks"
+        );
+        app.apply(
+            Action::SendContacts {
+                chat: chat.into(),
+                contacts: app.shared_contacts.clone(),
+            },
+            &ctx,
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(sent.iter().any(|command| matches!(command,
+        Command::SendContacts { chat: to, contacts }
+            if to == chat && contacts == &[crate::model::SharedContact {
+                name: "Ada".into(),
+                phone: "15550001111".into(),
+            }])));
+        assert_eq!(app.dialog, None);
+        assert!(app.shared_contacts.is_empty());
+    }
+
+    #[test]
     fn sending_a_spot_closes_the_dialog_and_a_refusal_brings_it_back() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
@@ -22362,10 +22456,8 @@ mod tests {
             &ctx,
         );
         assert!(
-            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
-                command,
-                Command::SendFiles { caption: None, .. }
-            )),
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SendFiles { caption: None, .. })),
             "empty attachment caption stays None"
         );
     }
@@ -22380,7 +22472,10 @@ mod tests {
         app.broadcast.to.insert("ana@localhost".into());
         // A WhatsApp number never sends one.
         app.apply(Action::SendBroadcast, &ctx);
-        assert!(std::iter::from_fn(|| commands.try_recv().ok()).all(|command| !matches!(command, Command::XmppBroadcast { .. })));
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|command| !matches!(command, Command::XmppBroadcast { .. }))
+        );
         app.account_mut().settings.xmpp = Some(crate::settings::XmppAccount::default());
         app.account_mut().settings.attendant_enabled = true;
         app.account_mut().settings.attendant_name = "Carlos".into();

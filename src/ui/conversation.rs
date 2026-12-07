@@ -2412,6 +2412,11 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                         app.actions
                             .push(Action::ShowDialog(Dialog::SendLocation(chat.id.clone())));
                     }
+                    let send_contacts = crate::i18n::gettext(app.locale, "Send contacts");
+                    if widgets::menu_item(ui, &app.palette, Some(Icon::Contact), &send_contacts) {
+                        app.actions
+                            .push(Action::ShowDialog(Dialog::ShareContacts(chat.id.clone())));
+                    }
                     let create_poll = crate::i18n::gettext(app.locale, "Create poll");
                     if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
                         app.actions
@@ -4988,8 +4993,10 @@ fn reaction_affordance(
     // Forward takes the next free slot outwards: past reply where the chat can
     // reply, and reply's own place where it cannot, so every message the
     // forward dialog accepts offers the control.
-    let forward_rect =
-        rect.translate(vec2(outward * (first + if reply_fits { 1.0 } else { 0.0 }), 0.0));
+    let forward_rect = rect.translate(vec2(
+        outward * (first + if reply_fits { 1.0 } else { 0.0 }),
+        0.0,
+    ));
     let forward_fits =
         crate::app::can_select(&message.content) && bounds.contains_rect(forward_rect);
     if !view.reactions && !reply_fits && !forward_fits {
@@ -7413,6 +7420,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Open in system player"),
         gettext(locale, "Open file"),
         gettext(locale, "Copy image"),
+        gettext(locale, "Print"),
         gettext(locale, "Save as…"),
         gettext(locale, "Show in folder"),
         gettext(locale, "Downloading…"),
@@ -7635,88 +7643,93 @@ fn context_menu(
     let mine = own_reaction(message);
     // Openfire/Spark has no reactions: the menu starts at Reply.
     if view.reactions {
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), 34.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for emoji in quick_reactions(message, view.reaction_emoji) {
-                let chosen = mine == Some(emoji);
-                let line = widgets::line(ui, emoji, theme::regular(20.0), palette.text, 40.0, 1);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 34.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for emoji in quick_reactions(message, view.reaction_emoji) {
+                    let chosen = mine == Some(emoji);
+                    let line =
+                        widgets::line(ui, emoji, theme::regular(20.0), palette.text, 40.0, 1);
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    // Screen readers speak the emoji's name.
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), emoji)
+                    });
+                    theme::focus_outline(ui, response.id, rect, 17.0);
+                    if chosen {
+                        ui.painter()
+                            .circle_filled(rect.center(), 17.0, palette.surface_active);
+                        ui.painter().circle_stroke(
+                            rect.center(),
+                            16.0,
+                            Stroke::new(1.5, palette.accent),
+                        );
+                    } else if response.hovered() {
+                        ui.painter()
+                            .circle_filled(rect.center(), 17.0, palette.surface_hover);
+                    }
+                    line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let response = if chosen {
+                        response.on_hover_text(
+                            crate::i18n::gettext(view.locale, "Remove your reaction").into_owned(),
+                        )
+                    } else {
+                        response
+                    };
+                    if response.clicked() {
+                        // Selecting our current reaction removes it.
+                        actions.push(Action::React {
+                            chat: chat.clone(),
+                            message: message.id.clone(),
+                            emoji: reaction_choice(mine, emoji),
+                        });
+                        ui.close();
+                    }
+                }
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-                // Screen readers speak the emoji's name.
+                // The tooltip doubles as the screen reader's label.
+                let more = crate::i18n::gettext(view.locale, "React with any emoji").into_owned();
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), emoji)
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &more)
                 });
                 theme::focus_outline(ui, response.id, rect, 17.0);
-                if chosen {
-                    ui.painter()
-                        .circle_filled(rect.center(), 17.0, palette.surface_active);
+                if ui.is_rect_visible(rect) {
+                    let hovered = response.hovered();
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        17.0,
+                        if hovered {
+                            palette.surface_hover
+                        } else {
+                            palette.surface
+                        },
+                    );
                     ui.painter().circle_stroke(
                         rect.center(),
                         16.0,
-                        Stroke::new(1.5, palette.accent),
+                        Stroke::new(1.0, palette.outline),
                     );
-                } else if response.hovered() {
-                    ui.painter()
-                        .circle_filled(rect.center(), 17.0, palette.surface_hover);
+                    theme::paint_icon(ui, Icon::Plus, rect, 16.0, palette.secondary);
                 }
-                line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
-                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let response = if chosen {
-                    response.on_hover_text(
-                        crate::i18n::gettext(view.locale, "Remove your reaction").into_owned(),
-                    )
-                } else {
-                    response
-                };
-                if response.clicked() {
-                    // Selecting our current reaction removes it.
-                    actions.push(Action::React {
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(more)
+                    .clicked()
+                {
+                    actions.push(Action::OpenReactionPicker {
                         chat: chat.clone(),
                         message: message.id.clone(),
-                        emoji: reaction_choice(mine, emoji),
+                        beside_menu: true,
+                        from_list: false,
                     });
-                    ui.close();
                 }
-            }
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-            // The tooltip doubles as the screen reader's label.
-            let more = crate::i18n::gettext(view.locale, "React with any emoji").into_owned();
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &more)
-            });
-            theme::focus_outline(ui, response.id, rect, 17.0);
-            if ui.is_rect_visible(rect) {
-                let hovered = response.hovered();
-                ui.painter().circle_filled(
-                    rect.center(),
-                    17.0,
-                    if hovered {
-                        palette.surface_hover
-                    } else {
-                        palette.surface
-                    },
-                );
-                ui.painter()
-                    .circle_stroke(rect.center(), 16.0, Stroke::new(1.0, palette.outline));
-                theme::paint_icon(ui, Icon::Plus, rect, 16.0, palette.secondary);
-            }
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(more)
-                .clicked()
-            {
-                actions.push(Action::OpenReactionPicker {
-                    chat: chat.clone(),
-                    message: message.id.clone(),
-                    beside_menu: true,
-                    from_list: false,
-                });
-            }
-        },
-    );
-    widgets::menu_separator(ui, &palette);
+            },
+        );
+        widgets::menu_separator(ui, &palette);
     }
     // The first item below the reactions, which a menu opened from the
     // keyboard focuses: Reply, or whichever comes first. A deleted message
@@ -7976,6 +7989,16 @@ fn context_menu(
                     )
                 {
                     actions.push(Action::CopyImage(path.clone()));
+                }
+                if crate::print::printable(&message.content)
+                    && widgets::menu_item(
+                        ui,
+                        &palette,
+                        Some(Icon::Printer),
+                        &crate::i18n::gettext(view.locale, "Print"),
+                    )
+                {
+                    actions.push(Action::PrintFile(path.clone()));
                 }
                 if widgets::menu_item(
                     ui,
@@ -14745,17 +14768,13 @@ fn attendant_button(
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, COMPOSER_CONTROL / 2.0);
     let label = match active_name {
-        Some(name) => crate::i18n::gettext(app.locale, "Attendant: *{name}:*")
-            .replace("{name}", name),
+        Some(name) => {
+            crate::i18n::gettext(app.locale, "Attendant: *{name}:*").replace("{name}", name)
+        }
         None => crate::i18n::gettext(app.locale, "Attendant signature").into_owned(),
     };
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::Role::Button,
-            ui.is_enabled(),
-            active,
-            label.as_str(),
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label.as_str())
     });
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() || response.has_focus();
@@ -14773,8 +14792,11 @@ fn attendant_button(
             Color32::TRANSPARENT
         };
         if let Some(name) = active_name {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same((COMPOSER_CONTROL / 2.0) as u8), fill);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same((COMPOSER_CONTROL / 2.0) as u8),
+                fill,
+            );
             let icon_rect = Rect::from_center_size(
                 pos2(rect.left() + 18.0, rect.center().y),
                 Vec2::splat(16.0),

@@ -101,7 +101,8 @@ mod tests {
     fn backend_waits_for_window_acknowledgement_before_touching_storage() {
         let directory = tempfile::tempdir().unwrap();
         let dirs = crate::paths::AppDirs::under(directory.path());
-        let mut backend = super::Backend::spawn(dirs.as_account(), super::Waker::default(), None, false);
+        let mut backend =
+            super::Backend::spawn(dirs.as_account(), super::Waker::default(), None, false);
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
         // Closing before a first frame must cancel startup without connecting
@@ -240,6 +241,11 @@ pub enum Command {
         latitude: f64,
         longitude: f64,
         quoting: Option<crate::model::ReplyTarget>,
+    },
+    /// Sends people as contact cards: one card, or one message holding all.
+    SendContacts {
+        chat: ChatId,
+        contacts: Vec<crate::model::SharedContact>,
     },
     ReplyInteractive {
         chat: ChatId,
@@ -1053,7 +1059,9 @@ pub enum Command {
         incoming: Box<worker::xmpp::Incoming>,
     },
     /// Looks people up in the Teams directory, who then appear as contacts.
-    SearchPeople { query: String },
+    SearchPeople {
+        query: String,
+    },
     /// Reads a Teams account's teams, channels and activity again.
     TeamsPanels,
     /// Sends one text to many Openfire/Spark contacts: each in their chat, or
@@ -1680,11 +1688,15 @@ pub enum Event {
     AccountRemoved,
     /// The Openfire/Spark server showed a certificate that is not the
     /// trusted one; signing in again with it pinned trusts it.
-    XmppCertificate { sha256: String },
+    XmppCertificate {
+        sha256: String,
+    },
     /// The Openfire/Spark roster's groups: each contact with its groups.
     XmppGroups(Vec<(String, Vec<String>)>),
     /// An Openfire/Spark contact called our attention (XEP-0224 / Spark buzz).
-    Attention { chat: ChatId },
+    Attention {
+        chat: ChatId,
+    },
     /// A Teams account's teams, each with its channels' ids and names.
     TeamsChannels(Vec<(String, Vec<(String, String)>)>),
     /// A Teams account's activity feed, newest first.
@@ -1877,8 +1889,16 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, event_tx, worker_commands, command_rx, waker, xmpp, teams)
-                            .await;
+                        worker::run(
+                            dirs,
+                            event_tx,
+                            worker_commands,
+                            command_rx,
+                            waker,
+                            xmpp,
+                            teams,
+                        )
+                        .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));

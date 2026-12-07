@@ -2080,6 +2080,45 @@ impl Contact {
     }
 }
 
+/// How many contacts one message may carry, as WhatsApp's phones allow.
+pub const SHARED_CONTACTS_LIMIT: usize = 257;
+
+/// A person sent as a contact card: the name shown and their number's digits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedContact {
+    pub name: String,
+    pub phone: String,
+}
+
+impl SharedContact {
+    /// The vCard WhatsApp's phones send: `waid` names the WhatsApp account,
+    /// so the card offers Message and Add contact.
+    pub fn vcard(&self) -> String {
+        let name = vcard_escape(self.name.trim());
+        let phone = &self.phone;
+        format!(
+            "BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\n\
+             TEL;type=CELL;type=VOICE;waid={phone}:+{phone}\nEND:VCARD"
+        )
+    }
+}
+
+/// Escapes a vCard 3.0 text value.
+fn vcard_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' | ',' | ';' => {
+                escaped.push('\\');
+                escaped.push(c);
+            }
+            '\n' | '\r' => escaped.push(' '),
+            _ => escaped.push(c),
+        }
+    }
+    escaped
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
     Chats,
@@ -2595,6 +2634,8 @@ pub enum Dialog {
     CreatePoll(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
+    /// Picks saved contacts to send to the chat as contact cards.
+    ShareContacts(ChatId),
     PollResults {
         chat: ChatId,
         message: String,
@@ -2877,6 +2918,13 @@ pub enum Action {
         /// Quoted message, in this chat or, for a private reply, in its group.
         quoting: Option<ReplyTarget>,
     },
+    /// Adds a contact to the share dialog's choice or removes it. Nothing is sent.
+    ToggleSharedContact(String),
+    /// Sends the chosen contacts (chat ids of people) as contact cards.
+    SendContacts {
+        chat: ChatId,
+        contacts: Vec<String>,
+    },
     ReplyInteractive {
         chat: ChatId,
         message: String,
@@ -3026,6 +3074,8 @@ pub enum Action {
     PreviewSticker(PathBuf),
     CloseStickerPreview,
     OpenFile(PathBuf),
+    /// Prints a downloaded picture or document through the system.
+    PrintFile(PathBuf),
     /// Opens ZapFast's log, or shows it in its folder when no application
     /// takes it, and says so when neither works.
     OpenLog(PathBuf),
@@ -3519,7 +3569,9 @@ pub enum Action {
     SendAttention(ChatId),
     /// Signs the Openfire/Spark account on screen in with its form; `trust`
     /// pins the certificate the server just showed.
-    XmppSignIn { trust: bool },
+    XmppSignIn {
+        trust: bool,
+    },
     /// Leaves an account being added before it was linked.
     CancelAddAccount,
     /// Unlinks an account and deletes what is stored here for it.

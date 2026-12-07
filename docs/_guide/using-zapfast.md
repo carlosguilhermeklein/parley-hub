@@ -371,6 +371,14 @@ it again. A live-location share shows the position this linked device received;
 WhatsApp sends later positions only to the phone. ZapFast marks when newer
 positions are available there, but cannot follow the moving location here.
 
+## Contacts
+
+**Send contacts** in the plus menu beside the message field lists your saved
+contacts and the people you chat with whose number is known. Pick one or more
+and press **Send**: they go to the chat as contact cards, all in one message,
+as the phone sends them, so the person receiving them can message or save each
+one.
+
 ## Locations
 
 **Send location** in the plus menu beside the message field opens a dialog that
@@ -513,7 +521,10 @@ forwards, saves or downloads, and shows the message in the chat. A click on the
 empty space around the picture, or Escape, closes the viewer. It also closes
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
-right-click menu keeps a copy wherever you choose.
+right-click menu keeps a copy wherever you choose. **Print** in the same menu,
+for a downloaded picture or document, hands the file to the system: on Windows
+the program that prints that kind of file opens its print dialog, and on macOS
+and Linux the file is queued on the default printer through CUPS (`lp`).
 
 A motion photo has a play button in its corner. Click it to download the short
 clip to the local cache and play it over the photo, muted and in a loop; click

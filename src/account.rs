@@ -106,6 +106,10 @@ pub struct Account {
     pub poll_draft: PollDraft,
     /// What the location dialog has to read, cleared when it opens.
     pub location_draft: String,
+    /// The share-contacts dialog's choice (chat ids, in the order picked)
+    /// and its search, cleared when it opens.
+    pub shared_contacts: Vec<String>,
+    pub shared_contacts_search: String,
     pub poll_creating: bool,
     pub poll_voting: HashSet<(ChatId, String)>,
     pub contact_edit: Option<(String, String)>,
@@ -249,6 +253,8 @@ impl Account {
             sticker_link: String::new(),
             poll_draft: Default::default(),
             location_draft: String::new(),
+            shared_contacts: Vec::new(),
+            shared_contacts_search: String::new(),
             poll_creating: false,
             poll_voting: HashSet::new(),
             contact_edit: None,
