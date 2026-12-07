@@ -1,6 +1,6 @@
-# Parley Hub
+![Parley Hub](docs/assets/images/readme/banner.webp)
 
-**Hub de conversa:** WhatsApp, Microsoft Teams e Openfire/Spark num único app desktop nativo.
+<p align="center"><strong>Hub de conversa:</strong> WhatsApp, Microsoft Teams e Openfire/Spark num único app desktop nativo.</p>
 
 Parley Hub é baseado no [ZapFast](https://github.com/crmne/zapfast), um cliente de WhatsApp nativo escrito em Rust com [egui](https://www.egui.rs). Ele mantém tudo o que o ZapFast faz e acrescenta recursos de atendimento e suporte a outras plataformas.
 
