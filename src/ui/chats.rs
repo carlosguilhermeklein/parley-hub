@@ -392,7 +392,8 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     let calls = app.page == Page::Calls;
-    if (calls && (app.new_call || app.is_xmpp() || app.is_teams())) || (!calls && app.show_starred) {
+    if (calls && (app.new_call || app.is_xmpp() || app.is_teams())) || (!calls && app.show_starred)
+    {
         return Vec::new();
     }
     header_buttons(ctx, calls)

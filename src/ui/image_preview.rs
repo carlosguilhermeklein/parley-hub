@@ -393,14 +393,14 @@ fn header(
                 // Openfire/Spark has no reactions.
                 if !app.is_xmpp()
                     && theme::icon_button(
-                    ui,
-                    Icon::Smile,
-                    18.0,
-                    palette.secondary,
-                    palette.text,
-                    crate::i18n::gettext(app.locale, "React").as_ref(),
-                )
-                .clicked()
+                        ui,
+                        Icon::Smile,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        crate::i18n::gettext(app.locale, "React").as_ref(),
+                    )
+                    .clicked()
                 {
                     // The viewer draws after the picker, so it has to go first:
                     // otherwise the picker opens behind it and cannot be used.

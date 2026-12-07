@@ -133,7 +133,9 @@ pub fn xmpp_password(archive: &Path) -> Result<Option<String>> {
         .build("rocks.zapfast.ZapFast", &xmpp_identity(archive)?, None)
         .map_err(keyring_error)?;
     match entry.get_secret() {
-        Ok(secret) => Ok(Some(String::from_utf8(secret).context("The saved password is invalid")?)),
+        Ok(secret) => Ok(Some(
+            String::from_utf8(secret).context("The saved password is invalid")?,
+        )),
         Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(error) => Err(keyring_error(error)),
     }

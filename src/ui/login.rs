@@ -265,17 +265,18 @@ fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
     let signing_in = matches!(app.link, LinkStatus::Connecting | LinkStatus::Starting);
     let mut submit = false;
     ui.add_enabled_ui(!signing_in, |ui| {
-        let field = |ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String, secret: bool| {
-            theme::text(ui, label, theme::medium(13.0), palette.secondary);
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .font(theme::regular(14.0))
-                    .text_color(palette.text)
-                    .desired_width(f32::INFINITY)
-                    .password(secret)
-                    .hint_text(hint),
-            )
-        };
+        let field =
+            |ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String, secret: bool| {
+                theme::text(ui, label, theme::medium(13.0), palette.secondary);
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .font(theme::regular(14.0))
+                        .text_color(palette.text)
+                        .desired_width(f32::INFINITY)
+                        .password(secret)
+                        .hint_text(hint),
+                )
+            };
         let form = &mut app.accounts[app.active].xmpp_form;
         let system_user = crate::settings::system_user_name();
         ui.horizontal(|ui| {
@@ -311,7 +312,13 @@ fn xmpp_body(app: &mut App, ui: &mut egui::Ui) {
             false,
         );
         field(ui, &gettext(locale, "Port"), "5222", &mut form.port, false);
-        let password = field(ui, &gettext(locale, "Password"), "", &mut form.password, true);
+        let password = field(
+            ui,
+            &gettext(locale, "Password"),
+            "",
+            &mut form.password,
+            true,
+        );
         submit = password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     });
     ui.add_space(8.0);

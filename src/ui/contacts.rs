@@ -34,10 +34,14 @@ pub(super) fn grouped(
     let mut rest = Vec::new();
     let mut room_rows = Vec::new();
     for contact in contacts.values() {
-        let name = contact
-            .full_name
-            .clone()
-            .unwrap_or_else(|| contact.id.split('@').next().unwrap_or(&contact.id).to_owned());
+        let name = contact.full_name.clone().unwrap_or_else(|| {
+            contact
+                .id
+                .split('@')
+                .next()
+                .unwrap_or(&contact.id)
+                .to_owned()
+        });
         if !query.is_empty()
             && !name.to_lowercase().contains(&query)
             && !contact.id.to_lowercase().contains(&query)
@@ -62,7 +66,10 @@ pub(super) fn grouped(
         match groups.get(&contact.id).filter(|names| !names.is_empty()) {
             Some(names) => {
                 for group in names {
-                    filed.entry(group.clone()).or_default().push(row(name.clone()));
+                    filed
+                        .entry(group.clone())
+                        .or_default()
+                        .push(row(name.clone()));
                 }
             }
             None => rest.push(row(name)),
@@ -108,13 +115,17 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     )
     .clicked()
     {
-        app.actions.push(Action::ShowDialog(crate::model::Dialog::XmppBroadcast));
+        app.actions
+            .push(Action::ShowDialog(crate::model::Dialog::XmppBroadcast));
     }
     if groups.is_empty() {
         ui.add_space(24.0);
         theme::paragraph(
             ui,
-            crate::i18n::gettext(locale, "No contacts yet. They appear once you are signed in."),
+            crate::i18n::gettext(
+                locale,
+                "No contacts yet. They appear once you are signed in.",
+            ),
             theme::regular(13.5),
             palette.secondary,
         );
@@ -165,7 +176,11 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                             Align2::LEFT_CENTER,
                             &row.name,
                             theme::regular(14.5),
-                            if row.online { palette.text } else { palette.secondary },
+                            if row.online {
+                                palette.text
+                            } else {
+                                palette.secondary
+                            },
                         );
                     }
                     if response
@@ -209,7 +224,10 @@ mod tests {
         ]);
         let groups = HashMap::from([
             ("ana@localhost".to_owned(), vec!["TI".to_owned()]),
-            ("bia@localhost".to_owned(), vec!["TI".to_owned(), "Comercial".to_owned()]),
+            (
+                "bia@localhost".to_owned(),
+                vec!["TI".to_owned(), "Comercial".to_owned()],
+            ),
             ("caio@localhost".to_owned(), vec!["TI".to_owned()]),
         ]);
         let presence = HashMap::from([(
@@ -222,7 +240,12 @@ mod tests {
         let list = grouped(&contacts, &groups, &presence, "", "Outros", "Salas");
         let names: Vec<(&str, Vec<&str>)> = list
             .iter()
-            .map(|(group, rows)| (group.as_str(), rows.iter().map(|row| row.name.as_str()).collect()))
+            .map(|(group, rows)| {
+                (
+                    group.as_str(),
+                    rows.iter().map(|row| row.name.as_str()).collect(),
+                )
+            })
             .collect();
         assert_eq!(
             names,

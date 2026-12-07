@@ -23,24 +23,39 @@ pub(super) struct State {
 /// Marks a Teams sign-out, finished by deleting the web view's data at the next start.
 const SIGN_OUT_MARKER: &str = "teams-signed-out";
 /// Says what signing out of Teams needs.
-const SIGNED_OUT: &str =
-    "Signed out of Teams. Close and reopen Parley Hub to sign in again.";
+const SIGNED_OUT: &str = "Signed out of Teams. Close and reopen Parley Hub to sign in again.";
 
 /// What the worker asks of a session.
 #[derive(Debug)]
 enum Out {
     /// The newest messages of a chat.
-    History { chat: ChatId },
+    History {
+        chat: ChatId,
+    },
     /// `root` makes it a reply in a channel's conversation.
     Send {
         chat: ChatId,
         text: String,
         root: Option<String>,
     },
-    React { chat: ChatId, id: String, key: String },
-    Edit { chat: ChatId, id: String, text: String },
-    Delete { chat: ChatId, id: String },
-    Typing { chat: ChatId, active: bool },
+    React {
+        chat: ChatId,
+        id: String,
+        key: String,
+    },
+    Edit {
+        chat: ChatId,
+        id: String,
+        text: String,
+    },
+    Delete {
+        chat: ChatId,
+        id: String,
+    },
+    Typing {
+        chat: ChatId,
+        active: bool,
+    },
     /// Files for a chat, the caption going with the first.
     SendFiles {
         chat: ChatId,
@@ -62,18 +77,26 @@ enum Out {
         path: PathBuf,
     },
     /// People in the directory named like `query`.
-    SearchPeople { query: String },
+    SearchPeople {
+        query: String,
+    },
     /// The teams, channels and activity feed, read again.
     Panels,
     /// Tells Teams the chat is read up to `through_ms`.
-    Read { chat: ChatId, through_ms: i64 },
+    Read {
+        chat: ChatId,
+        through_ms: i64,
+    },
     End,
 }
 
 /// What a session reports to the worker.
 #[derive(Debug)]
 pub enum Incoming {
-    Online { id: String, name: String },
+    Online {
+        id: String,
+        name: String,
+    },
     /// The session ended before signing in.
     Failed(String),
     Chats(Vec<ChatEntry>),
@@ -89,9 +112,15 @@ pub enum Incoming {
         /// The message's id on Teams, or why it was not sent.
         result: Result<String, String>,
     },
-    Avatar { id: String, path: Option<PathBuf> },
+    Avatar {
+        id: String,
+        path: Option<PathBuf>,
+    },
     /// A message deleted here.
-    Deleted { chat: ChatId, id: String },
+    Deleted {
+        chat: ChatId,
+        id: String,
+    },
     /// The teams, each with its channels' ids and names.
     Channels(Vec<(String, Vec<(String, String)>)>),
     Activity(Vec<crate::model::TeamsActivity>),
@@ -210,13 +239,15 @@ impl Worker {
                 ..
             } => {
                 // In a channel, a reply joins the quoted post's conversation.
-                let root = quoting.filter(|_| chat.ends_with("@thread.tacv2")).map(|quoted| {
-                    self.archive
-                        .meta(&root_key(&chat, &quoted.id))
-                        .ok()
-                        .flatten()
-                        .unwrap_or(quoted.id)
-                });
+                let root = quoting
+                    .filter(|_| chat.ends_with("@thread.tacv2"))
+                    .map(|quoted| {
+                        self.archive
+                            .meta(&root_key(&chat, &quoted.id))
+                            .ok()
+                            .flatten()
+                            .unwrap_or(quoted.id)
+                    });
                 if !self.ask_teams(Out::Send {
                     chat: chat.clone(),
                     text: text.clone(),
@@ -439,7 +470,12 @@ impl Worker {
                                     root: None,
                                 })
                             {
-                                self.refuse(to_chat.clone(), None, Unsent::Text(text), Refusal::Offline);
+                                self.refuse(
+                                    to_chat.clone(),
+                                    None,
+                                    Unsent::Text(text),
+                                    Refusal::Offline,
+                                );
                             }
                         }
                     }
@@ -519,7 +555,12 @@ impl Worker {
                 let was_syncing = self.syncing;
                 // History is not news: it neither notifies nor counts as unread.
                 self.syncing = history;
-                let unread_before = self.archive.chat(&chat).ok().flatten().map(|row| row.unread);
+                let unread_before = self
+                    .archive
+                    .chat(&chat)
+                    .ok()
+                    .flatten()
+                    .map(|row| row.unread);
                 for received in messages {
                     let from_me = received.sender == me;
                     let edited = received.edited;
@@ -543,9 +584,11 @@ impl Worker {
                     let content = match &received.file {
                         Some(file) => {
                             if let Ok(json) = serde_json::to_string(file) {
-                                let _ = self.archive.set_meta(&file_key(&chat, &received.id), &json);
+                                let _ =
+                                    self.archive.set_meta(&file_key(&chat, &received.id), &json);
                             }
-                            let caption = Some(received.text.clone()).filter(|text| !text.is_empty());
+                            let caption =
+                                Some(received.text.clone()).filter(|text| !text.is_empty());
                             super::xmpp::file_content(
                                 super::xmpp::media(&file.name, 0, None),
                                 file.name.clone(),
@@ -564,7 +607,11 @@ impl Worker {
                             timestamp: received.timestamp,
                             history_order: None,
                             content,
-                            status: if from_me { Delivery::Sent } else { Delivery::None },
+                            status: if from_me {
+                                Delivery::Sent
+                            } else {
+                                Delivery::None
+                            },
                             delivered_at: None,
                             read_at: None,
                             quoted: None,
@@ -825,7 +872,9 @@ fn received(message: &serde_json::Value) -> Option<Received> {
     if kind != "Text" && !kind.starts_with("RichText") {
         return None;
     }
-    if message["properties"]["deletetime"].as_str().is_some_and(|time| !time.is_empty())
+    if message["properties"]["deletetime"]
+        .as_str()
+        .is_some_and(|time| !time.is_empty())
         || message["properties"]["deletetime"].as_i64().is_some()
     {
         return None;
@@ -915,7 +964,9 @@ fn site_url(url: &str) -> String {
     for marker in ["/personal/", "/sites/"] {
         if let Some(start) = url.find(marker) {
             let after = start + marker.len();
-            let end = url[after..].find('/').map_or(url.len(), |slash| after + slash + 1);
+            let end = url[after..]
+                .find('/')
+                .map_or(url.len(), |slash| after + slash + 1);
             return url[..end].to_owned();
         }
     }
@@ -1013,7 +1064,9 @@ async fn session(
                 teams_session::Error::LoginRequired(_) | teams_session::Error::NoFreshToken { .. },
             )) => {}
             Err(error) => {
-                report(Incoming::Failed(format!("Could not sign in to Teams: {error}")));
+                report(Incoming::Failed(format!(
+                    "Could not sign in to Teams: {error}"
+                )));
                 return;
             }
         }
@@ -1291,7 +1344,12 @@ async fn send_file(
         (format!("{caption}<p>{tag}</p>"), serde_json::json!([]))
     } else {
         let uploaded = graph
-            .upload_file(&teams_graph::UploadDestination::ChatFiles, file_name, &bytes, &|_| {})
+            .upload_file(
+                &teams_graph::UploadDestination::ChatFiles,
+                file_name,
+                &bytes,
+                &|_| {},
+            )
             .await
             .map_err(|error| error.to_string())?;
         let mut reference = uploaded
@@ -1396,7 +1454,8 @@ async fn download(
         .await
         .map_err(|error| error.to_string())?;
     let mut out = std::fs::File::create(&path).map_err(|error| error.to_string())?;
-    for (start, end) in teams_graph::download_ranges(shared.size, teams_graph::DOWNLOAD_CHUNK_BYTES) {
+    for (start, end) in teams_graph::download_ranges(shared.size, teams_graph::DOWNLOAD_CHUNK_BYTES)
+    {
         let last = end + 1 == shared.size;
         let chunk = graph
             .download_range(&shared.download_url, start, (!last).then_some(end))
@@ -1479,7 +1538,11 @@ async fn list_chats(
     // are looked up as federated, as rusty-teams' own client does.
     let missing: Vec<String> = others
         .iter()
-        .filter(|guid| !profiles.iter().any(|profile| profile.user_id.ends_with(guid.as_str())))
+        .filter(|guid| {
+            !profiles
+                .iter()
+                .any(|profile| profile.user_id.ends_with(guid.as_str()))
+        })
         .cloned()
         .collect();
     if !missing.is_empty()
@@ -1488,12 +1551,12 @@ async fn list_chats(
         profiles.extend(federated);
     }
     let names: std::collections::HashMap<String, String> = profiles
-            .into_iter()
-            .filter_map(|profile| {
-                let guid = profile.user_id.rsplit(':').next()?.to_owned();
-                Some((guid, profile.display_name?))
-            })
-            .collect();
+        .into_iter()
+        .filter_map(|profile| {
+            let guid = profile.user_id.rsplit(':').next()?.to_owned();
+            Some((guid, profile.display_name?))
+        })
+        .collect();
     let mut chats = Vec::with_capacity(conversations.len());
     for conversation in conversations {
         let Some(id) = conversation["id"].as_str().map(str::to_owned) else {
@@ -1564,12 +1627,13 @@ mod tests {
 
     #[test]
     fn chats_are_kept_and_channels_left_out() {
-        let chat = |id: &str, kind: Option<&str>| {
-            serde_json::json!({"id": id, "threadProperties": {"productThreadType": kind}})
-        };
+        let chat = |id: &str, kind: Option<&str>| serde_json::json!({"id": id, "threadProperties": {"productThreadType": kind}});
         assert!(is_chat(&chat("19:a_b@unq.gbl.spaces", None)));
         assert!(is_chat(&chat("19:x@thread.v2", Some("Chat"))));
-        assert!(!is_chat(&chat("19:x@thread.tacv2", Some("TeamsStandardChannel"))));
+        assert!(!is_chat(&chat(
+            "19:x@thread.tacv2",
+            Some("TeamsStandardChannel")
+        )));
         assert!(!is_chat(&chat("48:notes", None)));
         assert_eq!(
             other_in_one_to_one("19:me_ana@unq.gbl.spaces", "me").as_deref(),
@@ -1577,7 +1641,10 @@ mod tests {
         );
         // A chat not yet written in is named after its two members in order.
         assert_eq!(one_to_one_id("b", "a"), "19:a_b@unq.gbl.spaces");
-        assert_eq!(reversed_one_to_one("19:a_b@unq.gbl.spaces"), "19:b_a@unq.gbl.spaces");
+        assert_eq!(
+            reversed_one_to_one("19:a_b@unq.gbl.spaces"),
+            "19:b_a@unq.gbl.spaces"
+        );
         // A channel is a group, and a post there starts at its root.
         assert_eq!(ChatKind::from_id("19:c@thread.tacv2"), ChatKind::Group);
         assert!(matches!(
@@ -1593,12 +1660,21 @@ mod tests {
         assert_eq!(ChatKind::from_id("19:x@thread.v2"), ChatKind::Group);
         assert_eq!(ChatKind::from_id("19:meeting_x@thread.v2"), ChatKind::Group);
         assert_eq!(ChatKind::from_id("19:a_b@unq.gbl.spaces"), ChatKind::Direct);
-        assert_eq!(other_in_one_to_one(&one_to_one_id("me", "ana"), "me").as_deref(), Some("ana"));
+        assert_eq!(
+            other_in_one_to_one(&one_to_one_id("me", "ana"), "me").as_deref(),
+            Some("ana")
+        );
         // The chat with ourselves is Teams' notes, both ways.
         assert_eq!(conversation_of("8:orgid:me", "8:orgid:me"), "48:notes");
-        assert_eq!(conversation_of("19:x@thread.v2", "8:orgid:me"), "19:x@thread.v2");
+        assert_eq!(
+            conversation_of("19:x@thread.v2", "8:orgid:me"),
+            "19:x@thread.v2"
+        );
         assert_eq!(chat_of("48:notes", "8:orgid:me"), "8:orgid:me");
-        assert_eq!(chat_of("19:c@thread.tacv2;messageid=42", "8:orgid:me"), "19:c@thread.tacv2");
+        assert_eq!(
+            chat_of("19:c@thread.tacv2;messageid=42", "8:orgid:me"),
+            "19:c@thread.tacv2"
+        );
         assert_eq!(reaction_key("❤\u{fe0f}"), Some("heart"));
         assert_eq!(reaction_key("🦀"), None);
     }
@@ -1644,7 +1720,11 @@ mod tests {
             "id": "3", "messagetype": "RichText/Html", "from": "https://x/contacts/8:orgid:ana",
             "content": "<p><img itemtype=\"http://schema.skype.com/AMSImage\" src=\"https://eu-api.asm.skype.com/v1/objects/0-x/views/imgo\"></p>",
         });
-        assert!(received(&picture).and_then(|message| message.file).is_some_and(|file| file.image));
+        assert!(
+            received(&picture)
+                .and_then(|message| message.file)
+                .is_some_and(|file| file.image)
+        );
         assert_eq!(
             site_url("https://t-my.sharepoint.com/personal/ann_t_com/Documents/a.pdf"),
             "https://t-my.sharepoint.com/personal/ann_t_com/"

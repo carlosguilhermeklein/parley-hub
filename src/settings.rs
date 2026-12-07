@@ -1670,7 +1670,11 @@ mod giphy_tests {
             jid: "ana".into(),
             ..XmppAccount::default()
         };
-        assert_eq!(bare.address(), (String::new(), 5222), "a bare user has no domain to dial");
+        assert_eq!(
+            bare.address(),
+            (String::new(), 5222),
+            "a bare user has no domain to dial"
+        );
     }
 
     #[test]

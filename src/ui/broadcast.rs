@@ -14,7 +14,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let locale = app.locale;
     ui.horizontal(|ui| {
         theme::icon(ui, Icon::Send, 20.0, palette.accent);
-        theme::text(ui, gettext(locale, "Send mass message"), theme::bold(18.0), palette.text);
+        theme::text(
+            ui,
+            gettext(locale, "Send mass message"),
+            theme::bold(18.0),
+            palette.text,
+        );
     });
     theme::paragraph(
         ui,
@@ -30,11 +35,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .desired_width(f32::INFINITY),
     );
     ui.horizontal(|ui| {
-        ui.radio_value(&mut app.broadcast.alert, false, gettext(locale, "Normal message"));
-        ui.radio_value(&mut app.broadcast.alert, true, gettext(locale, "Notify as an alert"));
+        ui.radio_value(
+            &mut app.broadcast.alert,
+            false,
+            gettext(locale, "Normal message"),
+        );
+        ui.radio_value(
+            &mut app.broadcast.alert,
+            true,
+            gettext(locale, "Notify as an alert"),
+        );
     });
     ui.add_space(4.0);
-    theme::text(ui, gettext(locale, "Send to these people"), theme::semibold(13.0), palette.text);
+    theme::text(
+        ui,
+        gettext(locale, "Send to these people"),
+        theme::semibold(13.0),
+        palette.text,
+    );
     let ungrouped = gettext(locale, "Other contacts");
     let groups = super::contacts::grouped(
         &app.contacts,
@@ -51,12 +69,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             // Rooms are not people: the empty heading is theirs.
             for (group, rows) in groups.iter().filter(|(group, _)| !group.is_empty()) {
-                let rows: Vec<_> = rows.iter().filter(|row| row.online || !hide_offline).collect();
+                let rows: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.online || !hide_offline)
+                    .collect();
                 if rows.is_empty() {
                     continue;
                 }
                 let mut all = rows.iter().all(|row| app.broadcast.to.contains(&row.id));
-                if ui.checkbox(&mut all, egui::RichText::new(group).strong()).changed() {
+                if ui
+                    .checkbox(&mut all, egui::RichText::new(group).strong())
+                    .changed()
+                {
                     for row in &rows {
                         if all {
                             app.broadcast.to.insert(row.id.clone());
@@ -69,8 +93,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     for row in rows {
                         let mut on = app.broadcast.to.contains(&row.id);
                         ui.horizontal(|ui| {
-                            let dot = if row.online { palette.accent } else { palette.dim };
-                            let (spot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                            let dot = if row.online {
+                                palette.accent
+                            } else {
+                                palette.dim
+                            };
+                            let (spot, _) = ui
+                                .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                             ui.painter().circle_filled(spot.center(), 4.0, dot);
                             if ui.checkbox(&mut on, row.name.as_str()).changed() {
                                 if on {
@@ -84,7 +113,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
             }
         });
-    ui.checkbox(&mut app.broadcast.hide_offline, gettext(locale, "Hide offline users"));
+    ui.checkbox(
+        &mut app.broadcast.hide_offline,
+        gettext(locale, "Hide offline users"),
+    );
     ui.add_space(6.0);
     let ready = !app.broadcast.text.trim().is_empty() && !app.broadcast.to.is_empty();
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

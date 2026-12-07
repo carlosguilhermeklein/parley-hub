@@ -440,7 +440,10 @@ mod tests {
 
     #[test]
     fn the_app_name_is_parley_hub_in_every_language() {
-        assert_eq!(gettext(Locale::English, "ZapFast is locked"), "Parley Hub is locked");
+        assert_eq!(
+            gettext(Locale::English, "ZapFast is locked"),
+            "Parley Hub is locked"
+        );
         assert_eq!(
             gettext(Locale::PortugueseBrazil, "ZapFast is locked"),
             "O Parley Hub está bloqueado"

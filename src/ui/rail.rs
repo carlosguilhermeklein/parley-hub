@@ -233,7 +233,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 // of leaving the bottom buttons beyond the window.
                 ui.set_height(height);
                 let top: &[Destination] = if app.is_teams() {
-                    &[Destination::Chats, Destination::Channels, Destination::Activity]
+                    &[
+                        Destination::Chats,
+                        Destination::Channels,
+                        Destination::Activity,
+                    ]
                 } else {
                     &[Destination::Chats, Destination::Calls]
                 };
