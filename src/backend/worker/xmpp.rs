@@ -1816,7 +1816,7 @@ async fn sign_in_once(
     let full = Jid::from(jid.clone());
     let attempt = async {
         let (pending, binding) = connector
-            .connect(&full, ns::JABBER_CLIENT, Timeouts::default())
+            .open(&full, ns::JABBER_CLIENT, Timeouts::default())
             .await?;
         let (features, stream) = pending.recv_features::<FallibleStreamElement>().await?;
         let credentials = Credentials::default()
@@ -1850,6 +1850,48 @@ struct PinnedStartTls {
     pin: Option<String>,
     /// The fingerprint the server last showed.
     seen: Arc<StdMutex<Option<String>>>,
+    /// When tokio-xmpp may connect again, shared by every clone the client
+    /// keeps.
+    pace: Arc<StdMutex<Pace>>,
+}
+
+/// A connection that lasted this long is a good one: the next connects at once.
+const PACE_STABLE: std::time::Duration = std::time::Duration::from_secs(120);
+/// The wait after a connection the server closed sooner, doubled each time.
+const PACE_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
+/// The longest wait between connections.
+const PACE_MOST: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// tokio-xmpp waits before reconnecting only when a connection fails. One the
+/// server accepts and then closes (Openfire under load, a session it will not
+/// keep) is opened again at once, and again: a few clients did that hundreds
+/// of times a second, each with a TLS handshake and a login, and held the
+/// server's processor. This spaces them as the library spaces failures.
+#[derive(Debug, Default)]
+struct Pace {
+    /// When the latest connection started, or is due to.
+    last: Option<std::time::Instant>,
+    /// The wait now applied to a connection that ends early.
+    delay: std::time::Duration,
+}
+
+impl Pace {
+    /// How long to wait before a connection asked for at `now`.
+    fn wait(&mut self, now: std::time::Instant) -> std::time::Duration {
+        let wait = match self.last {
+            None => std::time::Duration::ZERO,
+            Some(last) if now.saturating_duration_since(last) >= PACE_STABLE => {
+                self.delay = std::time::Duration::ZERO;
+                std::time::Duration::ZERO
+            }
+            Some(last) => {
+                self.delay = (self.delay * 2).clamp(PACE_FIRST, PACE_MOST);
+                (last + self.delay).saturating_duration_since(now)
+            }
+        };
+        self.last = Some(now + wait);
+        wait
+    }
 }
 
 impl PinnedStartTls {
@@ -1875,6 +1917,7 @@ impl PinnedStartTls {
             tls: Arc::new(tls),
             pin,
             seen,
+            pace: Arc::default(),
         })
     }
 
@@ -1894,6 +1937,33 @@ impl ServerConnector for PinnedStartTls {
         ns: &'static str,
         timeouts: Timeouts,
     ) -> Result<(PendingFeaturesRecv<Self::Stream>, ChannelBinding), XmppError> {
+        let wait = self
+            .pace
+            .lock()
+            .map(|mut pace| pace.wait(std::time::Instant::now()))
+            .unwrap_or(PACE_FIRST);
+        if !wait.is_zero() {
+            log::info!("xmpp: the last connection ended early; connecting again in {wait:?}");
+            tokio::time::sleep(wait).await;
+        }
+        self.open(jid, ns, timeouts).await
+    }
+}
+
+impl PinnedStartTls {
+    /// Opens a connection at once, as the first sign-in does.
+    async fn open(
+        &self,
+        jid: &Jid,
+        ns: &'static str,
+        timeouts: Timeouts,
+    ) -> Result<
+        (
+            PendingFeaturesRecv<<Self as ServerConnector>::Stream>,
+            ChannelBinding,
+        ),
+        XmppError,
+    > {
         let domain = jid.domain().as_str().to_owned();
         let header = || StreamHeader {
             to: Some(Cow::Owned(domain.clone())),
@@ -2158,6 +2228,28 @@ mod tests {
         assert_eq!(server_domain(opening), Some("localhost"));
         assert_eq!(server_domain("<stream:stream from='a.b'>"), Some("a.b"));
         assert_eq!(server_domain("<stream:stream id='x'>"), None);
+    }
+
+    #[test]
+    fn a_connection_the_server_ends_early_is_reopened_ever_more_slowly() {
+        let start = std::time::Instant::now();
+        let mut pace = Pace::default();
+        let s = std::time::Duration::from_secs;
+        assert_eq!(pace.wait(start), s(0));
+        // Closed at once, again and again: 2, 4, 8 … seconds, never more
+        // than two minutes.
+        let mut now = start;
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            let wait = pace.wait(now);
+            now += wait;
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 64, 120, 120, 120]);
+        // A connection that lasted reconnects at once, and starts over.
+        now += PACE_STABLE;
+        assert_eq!(pace.wait(now), s(0));
+        assert_eq!(pace.wait(now), s(2));
     }
 
     #[test]
