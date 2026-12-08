@@ -25,9 +25,21 @@ const SIGN_OUT_MARKER: &str = "teams-signed-out";
 /// Says what signing out of Teams needs.
 const SIGNED_OUT: &str = "Signed out of Teams. Close and reopen Parley Hub to sign in again.";
 
+/// A request about the Teams call on screen.
+enum TeamsCall {
+    Answer,
+    Decline,
+    Hangup,
+    Mute(bool),
+    Camera(bool),
+}
+
 /// What the worker asks of a session.
 #[derive(Debug)]
 enum Out {
+    /// A request for the call engine.
+    #[cfg(windows)]
+    Call(super::teams_calls::CallOut),
     /// The newest messages of a chat.
     History {
         chat: ChatId,
@@ -93,6 +105,9 @@ enum Out {
 /// What a session reports to the worker.
 #[derive(Debug)]
 pub enum Incoming {
+    /// The call engine's news.
+    #[cfg(windows)]
+    Call(super::teams_calls::CallIn),
     Online {
         id: String,
         name: String,
@@ -216,6 +231,89 @@ impl Worker {
             .is_some_and(|out| out.send(request).is_ok())
     }
 
+    /// Calls the other person of a one-to-one Teams chat, or every other
+    /// member of a group chat. A channel, a meeting's chat, or a session not
+    /// signed in fails at once on the call screen.
+    fn teams_place_call(
+        &mut self,
+        chat: ChatId,
+        video: bool,
+        generation: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) {
+        let placing = crate::calls::CallUpdate::placing(generation, chat.clone(), video);
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let my_guid = self
+            .me_pn
+            .as_deref()
+            .and_then(|me| me.strip_prefix("8:orgid:"))
+            .map(str::to_owned);
+        let Some(my_guid) = my_guid else {
+            self.emit(Event::Call(Box::new(placing.not_placed())));
+            return;
+        };
+        let (callees, group) = match other_in_one_to_one(&chat, &my_guid) {
+            Some(person) => {
+                let name = self
+                    .archive
+                    .chat(&chat)
+                    .ok()
+                    .flatten()
+                    .map(|chat| chat.name)
+                    .unwrap_or_default();
+                (vec![(format!("8:orgid:{person}"), name)], false)
+            }
+            // The session lists the group's members before it calls them.
+            None if group_callable(&chat) => (Vec::new(), true),
+            None => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Calling this chat is not available on Teams.",
+                    )
+                    .into_owned(),
+                ));
+                self.emit(Event::Call(Box::new(placing.not_placed())));
+                return;
+            }
+        };
+        #[cfg(windows)]
+        let asked = self.ask_teams(Out::Call(super::teams_calls::CallOut::Place {
+            chat,
+            callees,
+            video,
+            group,
+            generation,
+        }));
+        #[cfg(not(windows))]
+        let asked = {
+            let _ = (callees, group);
+            false
+        };
+        if !asked {
+            self.emit(Event::Call(Box::new(placing.not_placed())));
+        }
+    }
+
+    /// Hands a request about the call on screen to the call engine.
+    fn teams_call(&mut self, request: TeamsCall) {
+        #[cfg(windows)]
+        {
+            use super::teams_calls::CallOut;
+            self.ask_teams(Out::Call(match request {
+                TeamsCall::Answer => CallOut::Answer,
+                TeamsCall::Decline => CallOut::Decline,
+                TeamsCall::Hangup => CallOut::Hangup,
+                TeamsCall::Mute(muted) => CallOut::Mute(muted),
+                TeamsCall::Camera(on) => CallOut::Camera(on),
+            }));
+        }
+        #[cfg(not(windows))]
+        let _ = request;
+    }
+
     /// Takes the commands a Teams account answers itself; the rest go back
     /// to the worker's own handling.
     pub(super) fn teams_command(&mut self, command: Command) -> Option<Command> {
@@ -256,6 +354,23 @@ impl Worker {
                     self.refuse(chat, None, Unsent::Text(text), Refusal::Offline);
                 }
             }
+            Command::StartCall {
+                chat,
+                video,
+                generation,
+                cancel,
+            } => self.teams_place_call(chat, video, generation, &cancel),
+            Command::AnswerCall => self.teams_call(TeamsCall::Answer),
+            Command::DeclineCall => self.teams_call(TeamsCall::Decline),
+            Command::HangupCall => self.teams_call(TeamsCall::Hangup),
+            Command::SetCallMuted(muted) => self.teams_call(TeamsCall::Mute(muted)),
+            Command::SetCallCamera(on) => self.teams_call(TeamsCall::Camera(on)),
+            // The engine picks the system's devices; there is no picking here yet.
+            Command::SetCallMicrophone(_)
+            | Command::SetCallSpeaker(_)
+            | Command::SetCallCameraDevice(_)
+            | Command::RefreshCallDevices
+            | Command::JoinCallLink { .. } => {}
             Command::LoadChat { chat, before } => {
                 if before.is_none() {
                     self.ask_teams(Out::History { chat: chat.clone() });
@@ -510,6 +625,68 @@ impl Worker {
 
     fn teams_incoming(&mut self, incoming: Incoming) {
         match incoming {
+            #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::Update(update)) => {
+                self.emit(Event::Call(Box::new(update)));
+            }
+            #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::Finished {
+                update,
+                began,
+                group,
+            }) => {
+                if let Some(status) = update.outcome {
+                    self.file_call_entry(super::calls::CallEntry {
+                        chat: update.chat.clone(),
+                        caller: None,
+                        call_id: format!("teams-{began}-{}", update.generation),
+                        from_me: update.direction == crate::model::CallDirection::Outgoing,
+                        timestamp: began,
+                        video: update.video,
+                        status,
+                        duration: update
+                            .started
+                            .map_or(0, |started| started.elapsed().as_secs()),
+                        group,
+                        participants: update
+                            .group
+                            .as_ref()
+                            .map(|call| call.participants.len() as u32 + 1)
+                            .filter(|_| group),
+                    });
+                }
+            }
+            #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::Video {
+                local,
+                remote,
+                from,
+            }) => self.emit(Event::CallVideo {
+                local,
+                remote,
+                from,
+            }),
+            #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::People(people)) => {
+                // Named as contacts, so a call's tiles show who is on it.
+                let mut added = false;
+                for (id, name) in people {
+                    if name.is_empty() || self.contacts.contains_key(&id) {
+                        continue;
+                    }
+                    let contact = Contact {
+                        id: id.clone(),
+                        full_name: Some(name),
+                        ..Contact::default()
+                    };
+                    let _ = self.archive.upsert_contact(&contact);
+                    self.contacts.insert(id, contact);
+                    added = true;
+                }
+                if added {
+                    self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+                }
+            }
             Incoming::Online { id, name } => {
                 let _ = self.archive.set_meta("me_pn", &id);
                 let _ = self.archive.set_meta("me_name", &name);
@@ -858,7 +1035,7 @@ fn conversation_ref(conversation: &str) -> teams_chatsvc::ConversationRef {
 
 /// The id of a one-to-one chat not yet written in: Teams names it after its
 /// two members in order, and creates it with the first message.
-fn one_to_one_id(a: &str, b: &str) -> String {
+pub(super) fn one_to_one_id(a: &str, b: &str) -> String {
     let (first, second) = if a <= b { (a, b) } else { (b, a) };
     format!("19:{first}_{second}@unq.gbl.spaces")
 }
@@ -1061,7 +1238,7 @@ async fn session(
         log: log_line,
     });
     let session = match teams_session::Session::with_transport(
-        transport,
+        transport.clone(),
         teams_session::SessionConfig::for_app(),
     )
     .await
@@ -1090,6 +1267,22 @@ async fn session(
     };
     let my_guid = me.id.clone();
     let my_id = format!("8:orgid:{my_guid}");
+    // The call engine runs beside the session, on the same web view.
+    let (calls, call_requests) = mpsc::unbounded_channel();
+    {
+        let commands = commands.clone();
+        tokio::spawn(super::teams_calls::run(
+            transport.clone(),
+            my_guid.clone(),
+            move |news| {
+                let _ = commands.send(Command::TeamsIncoming {
+                    generation,
+                    incoming: Box::new(Incoming::Call(news)),
+                });
+            },
+            call_requests,
+        ));
+    }
     report(Incoming::Online {
         id: my_id.clone(),
         name: me.display_name.clone().unwrap_or_else(|| my_id.clone()),
@@ -1145,6 +1338,10 @@ async fn session(
             request = requests.recv() => match request {
                 Some(Out::History { chat }) => {
                     history(&listing, &chat, conversation_of(&chat, &my_id), &report).await
+                }
+                Some(Out::Call(request)) => {
+                    let request = with_members(request, &listing, &my_guid).await;
+                    let _ = calls.send(request);
                 }
                 Some(Out::Send { chat, text, root }) => {
                     let properties = properties(&serde_json::json!([]));
@@ -1405,6 +1602,69 @@ async fn send_file(
         .map_err(|error| error.to_string())
 }
 
+/// A group call with its callees filled in: every member of the chat but us.
+#[cfg(windows)]
+async fn with_members(
+    request: super::teams_calls::CallOut,
+    listing: &teams_chatsvc::ChatListing,
+    my_guid: &str,
+) -> super::teams_calls::CallOut {
+    use super::teams_calls::CallOut;
+    match request {
+        CallOut::Place {
+            chat,
+            callees,
+            video,
+            group: true,
+            generation,
+        } if callees.is_empty() => {
+            let callees = match listing.thread(&chat).await {
+                Ok(thread) => group_callees(&thread, my_guid),
+                Err(error) => {
+                    log::warn!("teams calls: could not list the group's members: {error}");
+                    Vec::new()
+                }
+            };
+            CallOut::Place {
+                chat,
+                callees,
+                video,
+                group: true,
+                generation,
+            }
+        }
+        other => other,
+    }
+}
+
+/// The people a group call rings, by id and name: everyone in the thread but
+/// us and anyone not a person (bots and the like).
+#[cfg(any(windows, test))]
+fn group_callees(thread: &serde_json::Value, my_guid: &str) -> Vec<(String, String)> {
+    thread["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|member| {
+            let id = member["id"].as_str()?;
+            let guid = id.strip_prefix("8:orgid:")?;
+            (guid != my_guid).then(|| {
+                let name = member["friendlyName"]
+                    .as_str()
+                    .or_else(|| member["displayName"].as_str())
+                    .unwrap_or_default();
+                (id.to_owned(), name.to_owned())
+            })
+        })
+        .collect()
+}
+
+/// Whether a chat can be called as a group: a group chat, not a channel or
+/// a meeting's chat, which Teams calls as meetings.
+fn group_callable(chat: &str) -> bool {
+    chat.starts_with("19:") && chat.ends_with("@thread.v2") && !chat.starts_with("19:meeting_")
+}
+
 /// The people a file is shared with: everyone in the chat but us.
 #[cfg(windows)]
 async fn members(
@@ -1640,6 +1900,26 @@ mod tests {
         );
         assert_eq!(text_to_html("a < b\n\"c\""), "a &lt; b<br>&quot;c&quot;");
         assert_eq!(html_to_text(&text_to_html("x & y\nz")), "x & y\nz");
+    }
+
+    #[test]
+    fn a_group_call_rings_every_person_in_the_chat_but_us() {
+        let thread = serde_json::json!({"members": [
+            {"id": "8:orgid:me", "friendlyName": "Me"},
+            {"id": "8:orgid:ana", "friendlyName": "Ana"},
+            {"id": "28:bot"},
+            {"id": "8:orgid:bia"},
+        ]});
+        assert_eq!(
+            group_callees(&thread, "me"),
+            [
+                ("8:orgid:ana".to_owned(), "Ana".to_owned()),
+                ("8:orgid:bia".to_owned(), String::new())
+            ]
+        );
+        assert!(group_callable("19:x@thread.v2"));
+        assert!(!group_callable("19:meeting_x@thread.v2"));
+        assert!(!group_callable("19:x@thread.tacv2"));
     }
 
     #[test]

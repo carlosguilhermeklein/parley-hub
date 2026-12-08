@@ -936,7 +936,22 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
                         || layer.order > egui::Order::Foreground)
             })
     });
+    // Text being typed on the picture takes Enter, to place it, and Escape,
+    // to drop it, before they reach the whole editor.
+    if let Some(edit) = app.picture_edit.as_mut()
+        && edit.typing.is_some()
+    {
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                edit.typing = None;
+            } else if input.consume_key(Modifiers::NONE, Key::Enter) {
+                edit.commit_typing();
+            }
+        });
+        return;
+    }
     let mut actions = Vec::new();
+    let mut undo = false;
     ctx.input_mut(|input| {
         if input.consume_key(Modifiers::NONE, Key::Escape) {
             actions.push(Action::CancelPictureEdit);
@@ -944,7 +959,11 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
         if !on_button && input.consume_key(Modifiers::NONE, Key::Enter) {
             actions.push(Action::ApplyPictureEdit);
         }
+        undo = input.consume_key(Modifiers::COMMAND, Key::Z);
     });
+    if undo && let Some(edit) = app.picture_edit.as_mut() {
+        edit.undo();
+    }
     app.actions.extend(actions);
 }
 

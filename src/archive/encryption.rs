@@ -162,6 +162,45 @@ pub fn forget_xmpp_password(archive: &Path) -> Result<()> {
     }
 }
 
+fn assistant_identity(archive: &Path) -> Result<String> {
+    let identity = archive_key_identity(archive)?;
+    Ok(format!(
+        "assistant-{}",
+        identity.trim_start_matches("archive-")
+    ))
+}
+
+/// The reply assistant's API key for the account whose archive is at `archive`.
+pub fn assistant_key(archive: &Path) -> Result<Option<String>> {
+    let entry = platform_store()?
+        .build("rocks.zapfast.ZapFast", &assistant_identity(archive)?, None)
+        .map_err(keyring_error)?;
+    match entry.get_secret() {
+        Ok(secret) => Ok(Some(
+            String::from_utf8(secret).context("The saved API key is invalid")?,
+        )),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
+        Err(error) => Err(keyring_error(error)),
+    }
+}
+
+/// Saves the reply assistant's API key, or forgets it when `key` is `None`.
+pub fn set_assistant_key(archive: &Path, key: Option<&str>) -> Result<()> {
+    let entry = platform_store()?
+        .build("rocks.zapfast.ZapFast", &assistant_identity(archive)?, None)
+        .map_err(keyring_error)?;
+    match key {
+        Some(key) => entry
+            .set_secret(key.as_bytes())
+            .map_err(keyring_error)
+            .context("Could not save the API key in the OS keyring"),
+        None => match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(keyring_error(error)),
+        },
+    }
+}
+
 /// The keyring identity of the archive at `path`, while its folder exists.
 pub fn archive_key_identity(path: &Path) -> Result<String> {
     identity_for(path.parent().context("Archive has no parent directory")?)

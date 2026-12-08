@@ -57,3 +57,4 @@ src/ui/broadcast.rs
 src/ui/contacts.rs
 src/ui/share_contacts.rs
 src/ui/teams.rs
+src/assistant.rs

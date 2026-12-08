@@ -3375,6 +3375,25 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
                 app.account_menu = part != "accounts-closed";
             }
+            // The reply assistant offered in the open chat: with a suggestion
+            // in the composer, or while it writes one.
+            "assistant" | "assistant-waiting" => {
+                let chat = app
+                    .open_chat
+                    .clone()
+                    .unwrap_or_else(|| SAMPLES[0].id.into());
+                let settings = &mut app.account_mut().settings;
+                settings.assistant_enabled = true;
+                settings.assistant_url = "http://172.16.0.3:4000".into();
+                settings.assistant_name = "Gotinha".into();
+                settings.assistant_chats = vec![chat.clone()];
+                if part == "assistant-waiting" {
+                    app.assistant_waiting = Some(chat);
+                } else {
+                    app.composer = "Olá! Para abrir um chamado, acesse o TomTicket, clique em \"Novo chamado\" e descreva o problema.".into();
+                    app.assistant_drafts.insert(chat);
+                }
+            }
             // A Microsoft Teams account on screen, with its chats, teams and
             // channels; `teams-channels` shows the channels tab.
             "teams" | "teams-channels" => {
@@ -10015,6 +10034,7 @@ mod tests {
                 height,
                 crop: crate::model::PictureCrop::full(width, height),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         app.actions.push(crate::model::Action::EditPicture(target));
@@ -10404,6 +10424,8 @@ mod tests {
             "accounts-muted",
             "accounts-muted,light",
             "account-menu",
+            "assistant",
+            "assistant-waiting",
             "teams",
             "teams-channels",
             "spark",

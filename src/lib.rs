@@ -9,6 +9,7 @@ pub mod app_lock;
 #[cfg(target_os = "linux")]
 pub mod appearance;
 pub mod archive;
+pub mod assistant;
 pub mod audio;
 pub mod autostart;
 pub mod backdrop;
@@ -56,6 +57,7 @@ pub mod single_instance;
 pub mod sticker_meta;
 pub mod sticker_search;
 pub mod target;
+pub mod teams_call_wire;
 pub mod theme;
 pub mod timestretch;
 pub mod transcript;

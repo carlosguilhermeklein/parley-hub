@@ -65,6 +65,18 @@ pub struct Palette {
     pub bubbles: BubbleStyle,
 }
 
+/// Another network's colours over the built-in themes: each pair is the
+/// dark theme's, then the light theme's.
+struct NetworkLook {
+    accent: [Color32; 2],
+    hover: [Color32; 2],
+    /// The window's grey in each theme; panels and surfaces step from it.
+    neutral: [u8; 2],
+    /// Added to the red, green and blue of every grey: warmth, or none.
+    tint: [i16; 3],
+    bubble_out: [Color32; 2],
+}
+
 /// The shape of message bubbles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,6 +87,9 @@ pub enum BubbleStyle {
     /// As macOS Messages draws them: rounder, flat, with a curled tail under
     /// the last message of a run.
     Messages,
+    /// As Microsoft Teams and Spark draw a conversation: flat cards with no
+    /// tail, each run under its sender's name, on a plain background.
+    Cards,
 }
 
 impl Palette {
@@ -86,6 +101,111 @@ impl Palette {
         self.on_accent = Color32::WHITE;
         self.link = hover;
         self
+    }
+
+    /// This palette as a Teams account wears it: Teams' purple, flat cards
+    /// without tails and no doodles. Over the built-in dark and light themes
+    /// the greys and the message colours are Teams' own too; a custom theme
+    /// keeps its colours and takes only the purple and the cards.
+    pub fn teams(self) -> Self {
+        self.network(NetworkLook {
+            accent: [
+                Color32::from_rgb(0x7f, 0x85, 0xf5),
+                Color32::from_rgb(0x5b, 0x5f, 0xc7),
+            ],
+            hover: [
+                Color32::from_rgb(0x92, 0x99, 0xf7),
+                Color32::from_rgb(0x4f, 0x52, 0xb2),
+            ],
+            neutral: [0x1f, 0xf5],
+            tint: [0, 0, 0],
+            bubble_out: [
+                Color32::from_rgb(0x2f, 0x2f, 0x4a),
+                Color32::from_rgb(0xe8, 0xeb, 0xfa),
+            ],
+        })
+    }
+
+    /// This palette as an Openfire/Spark account wears it: the same flat
+    /// cards as Teams, in orange, over slightly warm greys.
+    pub fn spark(self) -> Self {
+        self.network(NetworkLook {
+            accent: [
+                Color32::from_rgb(0xf2, 0x8c, 0x38),
+                Color32::from_rgb(0xc2, 0x55, 0x0a),
+            ],
+            hover: [
+                Color32::from_rgb(0xf5, 0xa2, 0x5c),
+                Color32::from_rgb(0xa8, 0x48, 0x06),
+            ],
+            neutral: [0x1f, 0xf5],
+            tint: [3, 1, -2],
+            bubble_out: [
+                Color32::from_rgb(0x4a, 0x33, 0x22),
+                Color32::from_rgb(0xfd, 0xe9, 0xd7),
+            ],
+        })
+    }
+
+    /// The flat-card look of another network over the built-in themes (see
+    /// [`NetworkLook`]); a custom theme keeps its colours but for the accent.
+    fn network(self, look: NetworkLook) -> Self {
+        let side = usize::from(!self.dark);
+        let (accent, hover) = (look.accent[side], look.hover[side]);
+        // A grey `offset` steps from the theme's base, warmed by the tint.
+        let grey = |base: u8, offset: i16| {
+            let channel = |tint: i16| {
+                let value = i16::from(base) + if self.dark { offset } else { -offset } + tint;
+                value.clamp(0, 255) as u8
+            };
+            Color32::from_rgb(
+                channel(look.tint[0]),
+                channel(look.tint[1]),
+                channel(look.tint[2]),
+            )
+        };
+        let base = look.neutral[side];
+        let mut palette = if self == Self::dark() {
+            Self {
+                window: grey(base, 0),
+                panel: grey(base, 10),
+                surface: grey(base, 20),
+                surface_hover: grey(base, 30),
+                surface_active: grey(base, 40),
+                outline: grey(base, 27),
+                text: Color32::from_rgb(0xf0, 0xf0, 0xf0),
+                secondary: Color32::from_rgb(0xad, 0xad, 0xad),
+                dim: Color32::from_rgb(0xa0, 0xa0, 0xa0),
+                overlay: grey(base, 15),
+                chat: grey(base, 0),
+                bubble_in: grey(base, 10),
+                bubble_out: look.bubble_out[side],
+                read: accent,
+                ..self
+            }
+        } else if self == Self::light() {
+            Self {
+                window: grey(base, 0),
+                panel: Color32::WHITE,
+                surface: grey(base, 5),
+                surface_hover: grey(base, 13),
+                surface_active: grey(base, 21),
+                outline: grey(base, 21),
+                text: Color32::from_rgb(0x24, 0x24, 0x24),
+                secondary: Color32::from_rgb(0x61, 0x61, 0x61),
+                dim: Color32::from_rgb(0x6e, 0x6e, 0x6e),
+                chat: grey(base, 0),
+                bubble_in: Color32::WHITE,
+                bubble_out: look.bubble_out[side],
+                read: accent,
+                ..self
+            }
+        } else {
+            self
+        };
+        palette = palette.with_accent(accent, hover);
+        palette.bubbles = BubbleStyle::Cards;
+        palette
     }
 
     pub fn dark() -> Self {
@@ -901,6 +1021,7 @@ fastframe_icons::icons! {
         DeliveryTick => "delivery-tick",
         DeliveryTicks => "delivery-ticks",
         Copy => lucide "copy",
+        Crop => "crop",
         Download => "download",
         Timer => "timer",
         Ellipsis => lucide "ellipsis",
@@ -911,6 +1032,7 @@ fastframe_icons::icons! {
         FileText => "file-text",
         Forward => "forward",
         Gif => "gif",
+        Grid => "grid",
         Heart => "heart",
         Image => "image",
         Info => lucide "info",
@@ -955,6 +1077,7 @@ fastframe_icons::icons! {
         Shield => "shield",
         ShieldOff => "shield-off",
         Smartphone => lucide "smartphone",
+        Sparkles => "sparkles",
         Smile => "smile",
         SquarePen => lucide "square-pen",
         Star => "star",
@@ -964,6 +1087,8 @@ fastframe_icons::icons! {
         Sun => lucide "sun",
         Tag => "tag",
         Trash => lucide "trash-2",
+        Type => "type",
+        Undo => "undo",
         User => lucide "user",
         UserMinus => "user-minus",
         UserPlus => "user-plus",
@@ -1584,6 +1709,29 @@ pub fn titlebar_inset(ctx: &egui::Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Teams account turns the built-in themes into Teams' flat cards and
+    /// greys, and leaves a custom theme's colours alone but for the purple.
+    #[test]
+    fn teams_wears_its_own_look() {
+        for base in [Palette::dark(), Palette::light()] {
+            assert_eq!(base.spark().bubbles, BubbleStyle::Cards);
+            assert_ne!(base.spark().accent, base.teams().accent);
+            let teams = base.teams();
+            assert_eq!(teams.bubbles, BubbleStyle::Cards);
+            assert_eq!(teams.dark, base.dark);
+            assert_ne!(teams.bubble_out, base.bubble_out);
+            assert_ne!(teams.accent, base.accent);
+            assert_eq!(teams.on_accent, Color32::WHITE);
+        }
+        let mut custom = Palette::dark();
+        custom.chat = Color32::from_rgb(1, 2, 3);
+        let teams = custom.teams();
+        assert_eq!(teams.chat, custom.chat);
+        assert_eq!(teams.bubble_out, custom.bubble_out);
+        assert_eq!(teams.bubbles, BubbleStyle::Cards);
+        assert!(!teams.vibrant());
+    }
 
     /// Timers count in Inter's tabular figures whatever face draws the
     /// rest, and fall back like the interface text of their weight.

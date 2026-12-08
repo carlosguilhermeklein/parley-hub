@@ -18,6 +18,7 @@ Tudo do ZapFast: mensagens, mídia, chamadas de voz e vídeo, histórico criptog
 - **Imprimir** fotos e documentos recebidos.
 - **Enviar contatos** do WhatsApp para outra conversa.
 - **Membros do grupo** com foto e número, e busca por nome ou número nos grupos grandes.
+- **Assistente de respostas:** nas conversas escolhidas, o botão **Sugerir resposta** lê as mensagens mais recentes e escreve uma resposta com base numa base de conhecimento (um arquivo de texto), usando um servidor compatível com a API da OpenAI, como um proxy LiteLLM ou o Google AI Studio (a chave de API fica no cofre de senhas do sistema). A sugestão entra na caixa de texto: quem envia é sempre uma pessoa, e a mensagem vai assinada com o nome do assistente. Antes de qualquer envio para a IA, números (CPF, CNPJ, telefone, cartão), e-mails e senhas são removidos. Fica em Configurações → Assistente de respostas, e cada conversa é ligada pelo menu **⋯** dela.
 
 | Conversa | Detalhes do grupo |
 |---|---|
@@ -30,6 +31,7 @@ Tudo do ZapFast: mensagens, mídia, chamadas de voz e vídeo, histórico criptog
 - Responder, reagir, editar e apagar mensagens.
 - Enviar e receber arquivos.
 - Buscar pessoas no diretório, inclusive de outras organizações.
+- Chamadas de voz e vídeo, individuais ou em grupo: ligar, atender, silenciar, ligar a câmera e desligar (Windows; experimental).
 
 | Conversa | Equipes e canais |
 |---|---|
@@ -53,7 +55,7 @@ Nenhuma conta é obrigatória: use só as plataformas que precisar.
 
 ## Ainda não tem
 
-- Chamadas pelo Teams e pelo Spark (as chamadas funcionam só no WhatsApp).
+- Chamadas pelo Spark, e reuniões ou compartilhamento de tela pelo Teams.
 
 Os prints usam o modo demo, com conversas fictícias: `cargo run --features demo -- --demo-page hub`. As telas acima são as páginas `hub`, `chat`, `group-admin`, `teams`, `teams-channels` e `spark`, capturadas com `--demo-shot arquivo.png --demo-size 1280x800`.
 

@@ -7,6 +7,8 @@
 
   - Installs parley-hub.exe to %LOCALAPPDATA%\Programs\Parley Hub, per user,
     so no UAC prompt. A Start menu shortcut opens it.
+  - Installs parley-hub-calls.exe beside it: Parley Hub starts it for Teams
+    calls.
   - zapfast-installer.txt tells the updater this copy came from an installer
     (the updater keeps ZapFast's marker names).
   - Refuses to install or uninstall while Parley Hub runs.
@@ -59,6 +61,9 @@
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
       <Component Id="Program" Guid="{472B4222-1C80-45B7-AEC3-930E18D9A309}">
         <File Id="ParleyHubExe" Name="parley-hub.exe" Source="$(SourceDir)\parley-hub.exe" KeyPath="no" />
+        <!-- Teams calls run in a helper of their own (src/bin/parley-hub-calls.rs). -->
+        <File Id="ParleyHubCallsExe" Name="parley-hub-calls.exe"
+          Source="$(SourceDir)\parley-hub-calls.exe" KeyPath="no" />
         <File Id="InstallerMarker" Name="zapfast-installer.txt"
           Source="$(SourceDir)\zapfast-installer.txt" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\ParleyHub"

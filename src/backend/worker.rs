@@ -67,6 +67,8 @@ mod star_recovery;
 mod sticker_pace;
 mod stickers;
 pub(crate) mod teams;
+#[cfg(windows)]
+pub(crate) mod teams_calls;
 #[cfg(test)]
 mod write_batching;
 pub(crate) mod xmpp;
@@ -8396,6 +8398,53 @@ impl Worker {
                     }
                 });
             }
+            Command::PickAssistantKnowledge => {
+                let events = self.events.clone();
+                let waker = self.waker.clone();
+                let locale = self.locale;
+
+                tokio::task::spawn_blocking(move || {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title(crate::i18n::gettext(locale, "Choose the knowledge base"))
+                        .add_filter(crate::i18n::gettext(locale, "Text"), &["txt", "md"])
+                        .pick_file()
+                    {
+                        let _ = events.send(Event::AssistantKnowledgePicked(path));
+                        waker.wake();
+                    }
+                });
+            }
+            Command::SetAssistantKey(key) => {
+                let archive = self.dirs.archive_db();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = crate::archive::set_assistant_key(
+                        &archive,
+                        key.as_ref().map(|key| key.0.as_str()),
+                    ) {
+                        log::warn!("assistant: could not save the API key: {error:#}");
+                    }
+                });
+            }
+            Command::SuggestReply { chat, request } => {
+                let events = self.events.clone();
+                let waker = self.waker.clone();
+                let locale = self.locale;
+                let archive = self.dirs.archive_db();
+
+                tokio::task::spawn_blocking(move || {
+                    let key = crate::archive::assistant_key(&archive).unwrap_or_else(|error| {
+                        log::warn!("assistant: could not read the API key: {error:#}");
+                        None
+                    });
+                    let reply = crate::assistant::suggest(locale, &request, key.as_deref());
+                    if let Err(error) = &reply {
+                        // The reason only: it never holds the conversation.
+                        log::warn!("assistant: no suggestion: {error}");
+                    }
+                    let _ = events.send(Event::ReplySuggested { chat, reply });
+                    waker.wake();
+                });
+            }
             Command::PickDownloadFolder => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -8906,12 +8955,17 @@ impl Worker {
                 height,
                 crop,
                 turns,
+                marks,
             } => {
                 let commands = self.commands.clone();
                 let dir = self.dirs.media_cache_dir().join("edited");
                 tokio::task::spawn_blocking(move || {
-                    let result =
-                        super::picture_edit::write(&source, width, height, crop, turns, &dir);
+                    let edit = super::picture_edit::Edit {
+                        crop,
+                        turns,
+                        marks: &marks,
+                    };
+                    let result = super::picture_edit::write(&source, width, height, edit, &dir);
                     let _ = commands.send(Command::PictureEdited { target, result });
                 });
             }
@@ -19404,7 +19458,12 @@ mod tests {
             "DROP", "ALTER", "BEGIN",
         ];
         // Only logged by the worker, so never shown.
-        const ONLY_LOGGED: [&str; 1] = ["Only packs made in ZapFast can change"];
+        const ONLY_LOGGED: [&str; 3] = [
+            "Only packs made in ZapFast can change",
+            // The assistant's key is read and saved off the interface.
+            "The saved API key is invalid",
+            "Could not save the API key in the OS keyring",
+        ];
         const SAID: &str = include_str!("worker.rs");
         for source in [
             include_str!("../archive/encryption.rs"),

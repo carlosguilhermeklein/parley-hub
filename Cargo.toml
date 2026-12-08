@@ -18,6 +18,12 @@ path = "src/lib.rs"
 name = "parley-hub"
 path = "src/main.rs"
 
+# Teams calls run in a process of their own: rusty-teams' libwebrtc carries
+# BoringSSL, whose symbols clash with the OpenSSL that encrypts the archive.
+[[bin]]
+name = "parley-hub-calls"
+path = "src/bin/parley-hub-calls.rs"
+
 [dependencies]
 anyhow = "1"
 # Hashes saved stickers by content. Already included through wacore.
@@ -88,7 +94,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # signaling, the sans-IO media engine with MLOW and libopus codecs, and the
 # native UDP relay transport.
 whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "719f29498124acaede51c555c8f1c7a1c423fb3d", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util", "io-std", "process"] }
 # Queue between the call's audio streams and the engine.
 async-channel = "2.5"
 # Opens the WhatsApp WebSocket through a proxy. Both crates are already
@@ -280,6 +286,10 @@ egui_glow = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084
 emath = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
 epaint = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
 epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+# Teams calls: rusty-teams builds its call engine against its own vendored
+# libwebrtc and webrtc-sys (same repository and commit as teams_calling).
+libwebrtc = { git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
+webrtc-sys = { git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -345,6 +355,9 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-avf
 [target.'cfg(windows)'.dependencies]
 # The hidden WebView2 page Teams accounts sign in through (rusty-teams, pinned).
 teams_webview = { package = "webview", git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
+# Teams calls: its call engine and WebRTC media (rusty-teams, pinned). Only the
+# parley-hub-calls helper uses it; the app itself must never link it.
+teams_calling = { package = "calling", git = "https://github.com/danieldaeschle/rusty-teams", rev = "df73dc18cf04dbef05aa852d47f59d0654ccc81e" }
 windows-native-keyring-store = { version = "1.1", default-features = false }
 # Locale calls, the taskbar's light or dark style, and printing attachments.
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -513,6 +513,186 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
+    // The reply assistant, per number: it only suggests, a person sends.
+    let mut assistant = Section::new(translated(locale, "Reply assistant"));
+    assistant.row(
+        translated(locale, "Suggest replies"),
+        translated(
+            locale,
+            "Offers a button in the chats you choose that reads the latest messages and writes a reply for you to check and send. Numbers, e-mail addresses and passwords are removed before anything is sent.",
+        ),
+        move |ui, app| {
+            let mut enabled = app.account().settings.assistant_enabled;
+            let response = widgets::switch(ui, &palette, &mut enabled);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Suggest replies");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    enabled,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetAssistantEnabled(enabled));
+            }
+        },
+    );
+    assistant.row(
+        translated(locale, "Assistant address"),
+        translated(
+            locale,
+            "An OpenAI-compatible server, such as a LiteLLM proxy.",
+        ),
+        move |ui, app| {
+            let mut url = app.account().settings.assistant_url.clone();
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut url)
+                    .font(theme::regular(13.0))
+                    .text_color(palette.text)
+                    .desired_width(220.0)
+                    .hint_text("http://172.16.0.3:4000"),
+            );
+            if response.changed() {
+                app.actions.push(Action::SetAssistantUrl(url));
+            }
+        },
+    );
+    assistant.row(
+        translated(locale, "Model"),
+        translated(locale, "The model name the server knows."),
+        move |ui, app| {
+            let mut model = app.account().settings.assistant_model.clone();
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut model)
+                    .font(theme::regular(13.0))
+                    .text_color(palette.text)
+                    .desired_width(220.0)
+                    .hint_text(crate::assistant::DEFAULT_MODEL),
+            );
+            if response.changed() {
+                app.actions.push(Action::SetAssistantModel(model));
+            }
+        },
+    );
+    assistant.row(
+        translated(locale, "API key"),
+        translated(
+            locale,
+            "Only for an online service such as Google AI Studio. It is kept in the system's keyring, never in the settings file.",
+        ),
+        move |ui, app| {
+            if app.account().settings.assistant_key_saved {
+                ui.horizontal(|ui| {
+                    let saved = crate::i18n::gettext(app.locale, "Key saved");
+                    theme::text(ui, saved.as_ref(), theme::regular(13.0), palette.text);
+                    if theme::icon_button(
+                        ui,
+                        crate::theme::Icon::Trash,
+                        15.0,
+                        palette.secondary,
+                        palette.text,
+                        &crate::i18n::gettext(app.locale, "Remove"),
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::SetAssistantKey(
+                            crate::assistant::ApiKey(String::new()),
+                        ));
+                    }
+                });
+                return;
+            }
+            // The typed key is the view's own until it is saved: it never
+            // reaches the settings, only the keyring.
+            let id = egui::Id::unique("assistant-api-key");
+            let mut key = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut key)
+                        .password(true)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .desired_width(160.0)
+                        .hint_text(crate::i18n::gettext(app.locale, "Paste the key")),
+                );
+                let entered =
+                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let label = crate::i18n::gettext(app.locale, "Save");
+                let clicked = theme::soft_button(ui, &palette, None, &label, false).clicked();
+                if (entered || clicked) && !key.trim().is_empty() {
+                    app.actions.push(Action::SetAssistantKey(crate::assistant::ApiKey(
+                        std::mem::take(&mut key),
+                    )));
+                }
+            });
+            ui.data_mut(|data| {
+                if key.is_empty() {
+                    data.remove::<String>(id);
+                } else {
+                    data.insert_temp(id, key);
+                }
+            });
+        },
+    );
+    assistant.row(
+        translated(locale, "Assistant name"),
+        translated(
+            locale,
+            "A suggested reply goes out signed with this name instead of the attendant's.",
+        ),
+        move |ui, app| {
+            let mut name = app.account().settings.assistant_name.clone();
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .font(theme::regular(13.0))
+                    .text_color(palette.text)
+                    .desired_width(220.0)
+                    .hint_text(crate::i18n::gettext(app.locale, "Assistant name")),
+            );
+            if response.changed() {
+                app.actions.push(Action::SetAssistantName(name));
+            }
+        },
+    );
+    assistant.row(
+        translated(locale, "Knowledge base"),
+        translated(
+            locale,
+            "A text file with what the assistant may answer: how to open a ticket, simple fixes. Do not put internal or personal data in it.",
+        ),
+        move |ui, app| {
+            let file = app
+                .account()
+                .settings
+                .assistant_knowledge
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            ui.horizontal(|ui| {
+                if let Some(file) = &file {
+                    theme::text(ui, file.as_str(), theme::regular(13.0), palette.text);
+                    if theme::icon_button(
+                        ui,
+                        crate::theme::Icon::Trash,
+                        15.0,
+                        palette.secondary,
+                        palette.text,
+                        &crate::i18n::gettext(app.locale, "Remove"),
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::RemoveAssistantKnowledge);
+                    }
+                }
+                let label = crate::i18n::gettext(app.locale, "Choose file…");
+                if theme::soft_button(ui, &palette, None, &label, false).clicked() {
+                    app.actions.push(Action::PickAssistantKnowledge);
+                }
+            });
+        },
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(
@@ -986,17 +1166,20 @@ fn sections(app: &App) -> Vec<Section> {
         |ui, app| about(app, ui),
     );
 
-    vec![
-        appearance,
-        chats,
-        attendant,
+    let mut sections = vec![appearance, chats, attendant];
+    // Only a WhatsApp number has the reply assistant.
+    if app.is_whatsapp() {
+        sections.push(assistant);
+    }
+    sections.extend([
         notifications,
         privacy,
         system,
         account_section,
         files,
         about_section,
-    ]
+    ]);
+    sections
 }
 
 /// The app lock: a password, how long ZapFast may go unused, and the form

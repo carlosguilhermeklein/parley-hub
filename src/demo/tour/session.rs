@@ -127,14 +127,18 @@ pub fn respond(app: &mut App) {
                 height,
                 crop,
                 turns,
+                marks,
             } => {
                 // The same work the worker would do, on this thread instead.
                 let written = crate::backend::picture_edit::write(
                     &source,
                     width,
                     height,
-                    crop,
-                    turns,
+                    crate::backend::picture_edit::Edit {
+                        crop,
+                        turns,
+                        marks: &marks,
+                    },
                     &app.dirs.media_cache_dir().join("edited"),
                 );
                 match written {

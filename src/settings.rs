@@ -860,6 +860,21 @@ pub struct AccountSettings {
     /// Attendant name prepended as `*<name>:*\n` to this number's outgoing
     /// messages when enabled.
     pub attendant_name: String,
+    /// Whether the reply assistant is offered on this number.
+    pub assistant_enabled: bool,
+    /// The assistant's OpenAI-compatible address, such as a LiteLLM proxy's.
+    pub assistant_url: String,
+    /// The model asked for; empty asks for [`crate::assistant::DEFAULT_MODEL`].
+    pub assistant_model: String,
+    /// The name a suggested reply is signed with, instead of the attendant's.
+    pub assistant_name: String,
+    /// The text file the assistant answers from.
+    pub assistant_knowledge: Option<std::path::PathBuf>,
+    /// Whether an API key for the assistant is saved in the OS keyring. The
+    /// key itself is never in the settings.
+    pub assistant_key_saved: bool,
+    /// The chats the assistant is offered in.
+    pub assistant_chats: Vec<String>,
     /// Set for an Openfire/Spark account; `None` is a WhatsApp number.
     pub xmpp: Option<XmppAccount>,
     /// A Microsoft Teams account rather than a WhatsApp number.
@@ -925,6 +940,13 @@ impl Default for AccountSettings {
             call_filter: None,
             attendant_enabled: false,
             attendant_name: String::new(),
+            assistant_enabled: false,
+            assistant_url: String::new(),
+            assistant_model: String::new(),
+            assistant_name: String::new(),
+            assistant_knowledge: None,
+            assistant_key_saved: false,
+            assistant_chats: Vec::new(),
             xmpp: None,
             teams: false,
         }
@@ -953,14 +975,49 @@ impl AccountSettings {
         let Some(name) = self.active_attendant_name() else {
             return text.to_owned();
         };
-        let header = format!("*{name}:*\n");
-        if text.starts_with(&header) {
-            text.to_owned()
-        } else {
-            format!("{header}{text}")
+        signed(&name, text)
+    }
+
+    /// The assistant's name, one line and trimmed, while it is on and named.
+    pub fn active_assistant_name(&self) -> Option<String> {
+        if !self.assistant_enabled {
+            return None;
+        }
+        let cleaned: String = self
+            .assistant_name
+            .chars()
+            .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// A reply the assistant suggested, signed with the assistant's name
+    /// where the attendant's would go; unsigned when the assistant has none.
+    pub fn format_assistant_message(&self, text: &str) -> String {
+        match self.active_assistant_name() {
+            Some(name) => signed(&name, text),
+            None => text.to_owned(),
         }
     }
 
+    /// Whether the assistant is offered in `chat`.
+    pub fn assistant_in(&self, chat: &str) -> bool {
+        self.assistant_enabled && self.assistant_chats.iter().any(|id| id == chat)
+    }
+}
+
+/// `text` under a bold `*name:*` line, once.
+fn signed(name: &str, text: &str) -> String {
+    let header = format!("*{name}:*\n");
+    if text.starts_with(&header) {
+        text.to_owned()
+    } else {
+        format!("{header}{text}")
+    }
+}
+
+impl AccountSettings {
     pub fn from_legacy(settings: &Settings) -> Self {
         Self {
             send_read_receipts: settings.send_read_receipts,
@@ -976,6 +1033,13 @@ impl AccountSettings {
             call_filter: None,
             attendant_enabled: false,
             attendant_name: String::new(),
+            assistant_enabled: false,
+            assistant_url: String::new(),
+            assistant_model: String::new(),
+            assistant_name: String::new(),
+            assistant_knowledge: None,
+            assistant_key_saved: false,
+            assistant_chats: Vec::new(),
             xmpp: None,
             teams: false,
         }

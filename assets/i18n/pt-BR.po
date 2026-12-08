@@ -3186,8 +3186,24 @@ msgid "Cancel (Esc)"
 msgstr "Cancelar (Esc)"
 
 #: src/ui/image_editor.rs:138
-msgid "Keep this crop"
-msgstr "Manter este recorte"
+msgid "Keep these changes"
+msgstr "Manter estas alterações"
+
+#: src/ui/image_editor.rs
+msgid "Crop"
+msgstr "Recortar"
+
+#: src/ui/image_editor.rs
+msgid "Draw"
+msgstr "Desenhar"
+
+#: src/ui/image_editor.rs
+msgid "Blur"
+msgstr "Desfocar"
+
+#: src/ui/image_editor.rs
+msgid "Undo"
+msgstr "Desfazer"
 
 #: src/ui/image_editor.rs:160
 msgid "Reset"
@@ -4406,3 +4422,97 @@ msgstr "Renomear"
 
 msgid "Add to contacts"
 msgstr "Adicionar aos contatos"
+
+msgid "Suggest reply"
+msgstr "Sugerir resposta"
+
+msgid "Writing a suggestion…"
+msgstr "Escrevendo uma sugestão…"
+
+msgid "Reads the latest messages and writes a reply you can change before sending."
+msgstr "Lê as mensagens mais recentes e escreve uma resposta que você pode alterar antes de enviar."
+
+msgid "Goes out signed as {name}"
+msgstr "Será enviada assinada como {name}"
+
+msgid "Stop suggesting replies here"
+msgstr "Parar de sugerir respostas aqui"
+
+msgid "Suggest replies in this chat"
+msgstr "Sugerir respostas nesta conversa"
+
+msgid "Reply assistant"
+msgstr "Assistente de respostas"
+
+msgid "Suggest replies"
+msgstr "Sugerir respostas"
+
+msgid "Offers a button in the chats you choose that reads the latest messages and writes a reply for you to check and send. Numbers, e-mail addresses and passwords are removed before anything is sent."
+msgstr "Mostra, nas conversas que você escolher, um botão que lê as mensagens mais recentes e escreve uma resposta para você conferir e enviar. Números, e-mails e senhas são removidos antes de qualquer envio."
+
+msgid "Assistant address"
+msgstr "Endereço do assistente"
+
+msgid "An OpenAI-compatible server, such as a LiteLLM proxy."
+msgstr "Um servidor compatível com a API da OpenAI, como um proxy LiteLLM."
+
+msgid "Model"
+msgstr "Modelo"
+
+msgid "The model name the server knows."
+msgstr "O nome do modelo no servidor."
+
+msgid "Assistant name"
+msgstr "Nome do assistente"
+
+msgid "A suggested reply goes out signed with this name instead of the attendant's."
+msgstr "A resposta sugerida é enviada assinada com este nome, em vez do nome do atendente."
+
+msgid "Knowledge base"
+msgstr "Base de conhecimento"
+
+msgid "A text file with what the assistant may answer: how to open a ticket, simple fixes. Do not put internal or personal data in it."
+msgstr "Um arquivo de texto com o que o assistente pode responder: como abrir um chamado, soluções simples. Não coloque dados internos ou pessoais nele."
+
+msgid "Choose file…"
+msgstr "Escolher arquivo…"
+
+msgid "Choose the knowledge base"
+msgstr "Escolha a base de conhecimento"
+
+msgid "Text"
+msgstr "Texto"
+
+msgid "Set the assistant's address in Settings first."
+msgstr "Defina primeiro o endereço do assistente nas Configurações."
+
+msgid "Could not read the knowledge base: {error}"
+msgstr "Não foi possível ler a base de conhecimento: {error}"
+
+msgid "The assistant did not answer: {error}"
+msgstr "O assistente não respondeu: {error}"
+
+msgid "empty answer"
+msgstr "resposta vazia"
+
+msgid "There is nothing to answer yet."
+msgstr "Ainda não há nada para responder."
+
+msgid "Calling this chat is not available on Teams."
+msgstr "Ligar para esta conversa não está disponível no Teams."
+
+#: src/ui/settings.rs
+msgid "API key"
+msgstr "Chave de API"
+
+#: src/ui/settings.rs
+msgid "Key saved"
+msgstr "Chave salva"
+
+#: src/ui/settings.rs
+msgid "Paste the key"
+msgstr "Cole a chave"
+
+#: src/ui/settings.rs
+msgid "Only for an online service such as Google AI Studio. It is kept in the system's keyring, never in the settings file."
+msgstr "Só para um serviço online, como o Google AI Studio. Ela fica guardada no cofre de senhas do sistema, nunca no arquivo de configurações."

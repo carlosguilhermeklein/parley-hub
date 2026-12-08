@@ -469,13 +469,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // More and Search, and Back in a narrow window, and the call
                 // buttons in a person's or a group's chat, each on its own
                 // glass with room around it on a vibrant window.
-                let call_buttons = if (app.is_whatsapp() && callable(chat, app.me.as_deref()))
-                    && (call_here || !app.blocklist.contains(&chat.id))
-                {
-                    if call_here { 1.0 } else { 2.0 }
-                } else {
-                    0.0
-                };
+                // WhatsApp and Teams calls carry video; others have no calls.
+                let video_calls = app.is_whatsapp() || app.is_teams();
+                let call_buttons =
+                    if can_call(app, chat) && (call_here || !app.blocklist.contains(&chat.id)) {
+                        if call_here || !video_calls { 1.0 } else { 2.0 }
+                    } else {
+                        0.0
+                    };
                 let can_buzz = app.is_xmpp() && !chat.is_group() && chat.can_send();
                 let buzz_buttons = if can_buzz { 1.0 } else { 0.0 };
                 let extra = room.right + caption_gap(room.right);
@@ -650,6 +651,19 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     crate::i18n::gettext(app.locale, "Leave group")
                 };
                 let select_messages_label = crate::i18n::gettext(app.locale, "Select messages");
+                // The assistant is offered chat by chat, from here.
+                let assistant_here = app.account().settings.assistant_in(&chat.id);
+                let assistant_label =
+                    (app.is_whatsapp() && app.account().settings.assistant_enabled).then(|| {
+                        crate::i18n::gettext(
+                            app.locale,
+                            if assistant_here {
+                                "Stop suggesting replies here"
+                            } else {
+                                "Suggest replies in this chat"
+                            },
+                        )
+                    });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(room.right + caption_gap(room.right));
                     // Each button on a vibrant window floats on its own glass,
@@ -698,6 +712,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             attention_label.as_ref(),
                             info_label.as_ref(),
                             select_messages_label.as_ref(),
+                            assistant_label.as_deref().unwrap_or_default(),
                             pin_label.as_ref(),
                             archive_label.as_ref(),
                             clear_label.as_ref(),
@@ -731,7 +746,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         Action::OpenChatSearch
                                     });
                                 }
-                                if app.is_whatsapp() && callable(chat, app.me.as_deref()) {
+                                if can_call(app, chat) {
                                     if widgets::menu_item(
                                         ui,
                                         &palette,
@@ -740,12 +755,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     ) {
                                         app.actions.push(Action::StartCall(chat.id.clone()));
                                     }
-                                    if widgets::menu_item(
-                                        ui,
-                                        &palette,
-                                        Some(Icon::Video),
-                                        video_call_label.as_ref(),
-                                    ) {
+                                    if video_calls
+                                        && widgets::menu_item(
+                                            ui,
+                                            &palette,
+                                            Some(Icon::Video),
+                                            video_call_label.as_ref(),
+                                        )
+                                    {
                                         app.actions.push(Action::StartVideoCall(chat.id.clone()));
                                     }
                                 }
@@ -776,6 +793,19 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                 select_messages_label.as_ref(),
                             ) {
                                 app.actions.push(Action::StartSelection);
+                            }
+                            if let Some(label) = &assistant_label
+                                && widgets::menu_item(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::Sparkles),
+                                    label.as_ref(),
+                                )
+                            {
+                                app.actions.push(Action::SetAssistantChat(
+                                    chat.id.clone(),
+                                    !assistant_here,
+                                ));
                             }
                             if widgets::menu_item(
                                 ui,
@@ -892,7 +922,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         if call_button.clicked() {
                             app.actions.push(call);
                         }
-                        if !call_here {
+                        if !call_here && video_calls {
                             let tip = crate::i18n::gettext(app.locale, "Video call");
                             if palette.vibrant() {
                                 ui.add_space(BUTTON_GAP);
@@ -1685,6 +1715,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     ui.add_space(8.0);
                 });
                 return;
+            }
+            if app.is_whatsapp()
+                && app.editing.is_none()
+                && app.account().settings.assistant_in(&chat.id)
+            {
+                assistant_strip(app, ui, chat);
             }
             // A refused voice message waits in its own chat only.
             let unsent_voice = app
@@ -2503,6 +2539,55 @@ const STRIP_RADIUS: u8 = 16;
 /// light theme is white on the chat rather than the grey interface surface.
 /// Its content starts 14 points in, so a reply's accent bar lines up with
 /// the composer's plus below it.
+/// The reply assistant's row above the composer, in the chats it is offered
+/// in: the button that asks for a suggestion, then whose name it goes out
+/// under. Nothing is sent from here: the suggestion lands in the composer.
+fn assistant_strip(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
+    let palette = app.palette;
+    let locale = app.locale;
+    // An emptied composer holds no suggestion any more.
+    if app.composer.trim().is_empty() {
+        app.assistant_drafts.remove(&chat.id);
+    }
+    let waiting = app.assistant_waiting.as_deref() == Some(chat.id.as_str());
+    let suggested = app.assistant_drafts.contains(&chat.id);
+    let name = app.account().settings.active_assistant_name();
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        if waiting {
+            theme::spinner(ui, 14.0, palette.accent);
+            theme::text(
+                ui,
+                crate::i18n::gettext(locale, "Writing a suggestion…"),
+                theme::regular(12.5),
+                palette.secondary,
+            );
+            return;
+        }
+        let label = crate::i18n::gettext(locale, "Suggest reply");
+        let button = theme::soft_button(ui, &palette, Some(Icon::Sparkles), &label, suggested)
+            .on_hover_text(crate::i18n::gettext(
+                locale,
+                "Reads the latest messages and writes a reply you can change before sending.",
+            ));
+        if button.clicked() {
+            app.actions.push(Action::SuggestReply(chat.id.clone()));
+        }
+        if suggested && let Some(name) = name {
+            theme::text(
+                ui,
+                crate::a11y::fill(
+                    &crate::i18n::gettext(locale, "Goes out signed as {name}"),
+                    &[("name", name.as_str())],
+                ),
+                theme::regular(12.5),
+                palette.secondary,
+            );
+        }
+    });
+    ui.add_space(6.0);
+}
+
 fn strip_frame(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.bubble_in)
@@ -3106,6 +3191,12 @@ const PIN_NOTICE_HEIGHT: f32 = 32.0;
 /// as on WhatsApp.
 fn shows_sender_pictures(chat: &Chat) -> bool {
     chat.is_group()
+}
+
+/// Whether a run of someone else's messages opens with their name: in a
+/// group, and in every chat drawn in cards, as Teams and Spark do.
+fn shows_sender_names(chat: &Chat, palette: &Palette) -> bool {
+    shows_sender_pictures(chat) || palette.bubbles == theme::BubbleStyle::Cards
 }
 
 /// How long the sticky date stays after the transcript stops moving.
@@ -3887,7 +3978,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     }
                                     ui.add_space(4.0);
                                 }
-                                let show_sender = shows_sender_pictures(chat)
+                                let show_sender = shows_sender_names(chat, &palette)
                                     && !message.from_me
                                     && (new_day
                                         || previous
@@ -3905,10 +3996,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         && !message.from_me
                                         && last_of_run(&conversation.messages, index)
                                 } else {
-                                    show_sender
+                                    show_sender && shows_sender_pictures(chat)
                                 };
                                 let tailed = if palette.bubbles == theme::BubbleStyle::Messages {
                                     last_bubble_of_run(&palette, &conversation.messages, index)
+                                } else if palette.bubbles == theme::BubbleStyle::Cards {
+                                    // Teams' and Spark's cards have no tail.
+                                    false
                                 } else {
                                     first_in_run
                                 };
@@ -5656,6 +5750,23 @@ pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
 /// group's starts a call in the group while group calls are on
 /// (`calls::GROUP_CALLS_ENABLED`). Never the chat with ourselves, a channel or
 /// a broadcast list.
+/// Whether the account on screen can call in `chat`: a WhatsApp person or
+/// group, or on Windows a one-to-one or group Teams chat (not a channel or a
+/// meeting's chat).
+pub(crate) fn can_call(app: &App, chat: &crate::model::Chat) -> bool {
+    if app.is_whatsapp() {
+        callable(chat, app.me.as_deref())
+    } else {
+        app.is_teams() && cfg!(windows) && teams_callable(&chat.id)
+    }
+}
+
+/// Whether a Teams chat can be called: a one-to-one chat, or a group chat.
+fn teams_callable(id: &str) -> bool {
+    id.ends_with("@unq.gbl.spaces")
+        || (id.starts_with("19:") && id.ends_with("@thread.v2") && !id.starts_with("19:meeting_"))
+}
+
 pub(crate) fn callable(chat: &crate::model::Chat, me: Option<&str>) -> bool {
     match chat.kind {
         crate::model::ChatKind::Direct => me != Some(chat.id.as_str()),
@@ -5954,6 +6065,14 @@ fn same_run(message: &Message, next: &Message) -> bool {
         && (message.from_me || message.sender == next.sender)
 }
 
+/// Room around a card's contents (Teams, Spark): roomier than WhatsApp's bubble.
+const CARD_MARGIN: Margin = Margin {
+    left: 14,
+    right: 14,
+    top: 8,
+    bottom: 6,
+};
+
 /// Room around a bubble's contents: none around a picture that stands
 /// without one, Messages' insets in its style, WhatsApp's otherwise.
 fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Margin {
@@ -5961,6 +6080,8 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
         Margin::ZERO
     } else if palette.bubbles == theme::BubbleStyle::Messages {
         MESSAGES_BUBBLE_MARGIN
+    } else if palette.bubbles == theme::BubbleStyle::Cards && !over_picture {
+        CARD_MARGIN
     } else if over_picture {
         Margin {
             left: 10,
@@ -6030,14 +6151,15 @@ fn bubble_frame(
         .show(ui, |ui| {
             ui.set_max_width(max_width);
             ui.spacing_mut().item_spacing.y = 4.0;
-            if show_sender && view.chat.is_group() {
+            if show_sender && shows_sender_names(view.chat, &palette) {
                 let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-                let response = widgets::rich_text(
-                    ui,
-                    &name,
-                    theme::semibold(13.0),
-                    palette.sender(crate::util::hue(&message.sender)),
-                );
+                // Teams and Spark write names in the text colour; WhatsApp tints each.
+                let colour = if palette.bubbles == theme::BubbleStyle::Cards {
+                    palette.text
+                } else {
+                    palette.sender(crate::util::hue(&message.sender))
+                };
+                let response = widgets::rich_text(ui, &name, theme::semibold(13.0), colour);
                 let response = ui
                     .interact(
                         response.rect,
@@ -6069,6 +6191,8 @@ fn bubble_frame(
                 && !bare_picture(&palette, message)
             {
                 MESSAGES_BUBBLE_MARGIN.sum().x
+            } else if palette.bubbles == theme::BubbleStyle::Cards && !over_picture {
+                CARD_MARGIN.sum().x
             } else {
                 20.0
             };
@@ -12894,6 +13018,23 @@ mod tests {
         ));
         assert!(!selection_can_revoke(&[first], &selected, now));
         assert!(!selection_can_revoke(&[], &[], now));
+    }
+
+    #[test]
+    fn teams_calls_people_and_group_chats_but_not_channels_or_meetings() {
+        assert!(teams_callable("19:a_b@unq.gbl.spaces"));
+        assert!(teams_callable("19:abc@thread.v2"));
+        assert!(!teams_callable("19:abc@thread.tacv2"));
+        assert!(!teams_callable("19:meeting_abc@thread.v2"));
+        assert!(!teams_callable("48:notes"));
+    }
+
+    #[test]
+    fn teams_names_the_sender_in_every_chat() {
+        let person = Chat::new("19:a_b@unq.gbl.spaces".into(), "Ana".into());
+        assert!(!shows_sender_names(&person, &Palette::dark()));
+        assert!(shows_sender_names(&person, &Palette::dark().teams()));
+        assert!(!shows_sender_pictures(&person));
     }
 
     #[test]

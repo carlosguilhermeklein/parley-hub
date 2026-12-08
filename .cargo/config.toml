@@ -1,0 +1,7 @@
+# Teams calls link rusty-teams' prebuilt libwebrtc, which is built with the
+# static C runtime (/MT): a /MD build fails to link it (RuntimeLibrary mismatch).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

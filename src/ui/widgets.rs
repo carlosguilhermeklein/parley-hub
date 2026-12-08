@@ -1558,6 +1558,20 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
+    if palette.bubbles == theme::BubbleStyle::Cards {
+        // A flat card. On a light background a hairline sets the white
+        // incoming card apart, as Teams does with a faint shadow.
+        let mut shapes = vec![egui::Shape::rect_filled(rect, CARD_RADIUS, fill)];
+        if !palette.dark && fill == palette.bubble_in {
+            shapes.push(egui::Shape::rect_stroke(
+                rect,
+                CARD_RADIUS,
+                Stroke::new(1.0, palette.outline),
+                egui::StrokeKind::Inside,
+            ));
+        }
+        return egui::Shape::Vec(shapes);
+    }
     let corners = bubble_corners(tail);
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
@@ -1608,6 +1622,9 @@ pub fn bubble_shape(
     }
     egui::Shape::Vec(shapes)
 }
+
+/// How round a Teams or Spark card's corners are.
+pub const CARD_RADIUS: u8 = 6;
 
 /// The text size Messages lays its balloons out for on the Mac: ChatKit's
 /// `CKUIBehaviorMac.balloonTextFont` is the 13 pt system font.

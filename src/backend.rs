@@ -16,6 +16,7 @@ use crate::model::{
 use crate::paths::AccountDirs;
 
 pub(crate) mod picture_edit;
+pub(crate) mod picture_marks;
 
 // Re-exported so the picker can detect pasted Signal pack links.
 mod read_sync;
@@ -680,6 +681,15 @@ pub enum Command {
     },
     /// Asks for an audio file for one chat's notifications.
     PickChatSound(ChatId),
+    /// Asks for the reply assistant's knowledge base file.
+    PickAssistantKnowledge,
+    /// Saves the reply assistant's API key in the OS keyring, or forgets it.
+    SetAssistantKey(Option<crate::assistant::ApiKey>),
+    /// Asks the reply assistant for a suggestion in a chat.
+    SuggestReply {
+        chat: ChatId,
+        request: crate::assistant::Request,
+    },
     /// Stores a chat's own voice message speed.
     SetChatVoiceSpeed {
         chat: ChatId,
@@ -912,6 +922,7 @@ pub enum Command {
         height: u32,
         crop: crate::model::PictureCrop,
         turns: u8,
+        marks: Vec<crate::model::PictureMark>,
     },
     /// Internal: the edited picture, ready to replace the staged attachment.
     PictureEdited {
@@ -1600,6 +1611,13 @@ pub enum Event {
     /// The followed message's receipts, sent when following starts and
     /// whenever one arrives.
     Receipts(crate::model::MessageReceipts),
+    /// The reply assistant's knowledge base file, as chosen.
+    AssistantKnowledgePicked(std::path::PathBuf),
+    /// The reply the assistant suggests in a chat, or why it has none.
+    ReplySuggested {
+        chat: ChatId,
+        reply: Result<String, String>,
+    },
     /// An audio file chosen for one chat's notifications.
     ChatSoundPicked {
         chat: ChatId,

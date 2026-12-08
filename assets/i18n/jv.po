@@ -2898,8 +2898,24 @@ msgid "Cancel (Esc)"
 msgstr "Batal (Esc)"
 
 #: src/ui/image_editor.rs:138
-msgid "Keep this crop"
-msgstr "Simpen potongan iki"
+msgid "Keep these changes"
+msgstr ""
+
+#: src/ui/image_editor.rs
+msgid "Crop"
+msgstr ""
+
+#: src/ui/image_editor.rs
+msgid "Draw"
+msgstr ""
+
+#: src/ui/image_editor.rs
+msgid "Blur"
+msgstr ""
+
+#: src/ui/image_editor.rs
+msgid "Undo"
+msgstr ""
 
 #: src/ui/image_editor.rs:160
 msgid "Reset"
@@ -3791,4 +3807,98 @@ msgid "Rename"
 msgstr ""
 
 msgid "Add to contacts"
+msgstr ""
+
+msgid "Suggest reply"
+msgstr ""
+
+msgid "Writing a suggestion…"
+msgstr ""
+
+msgid "Reads the latest messages and writes a reply you can change before sending."
+msgstr ""
+
+msgid "Goes out signed as {name}"
+msgstr ""
+
+msgid "Stop suggesting replies here"
+msgstr ""
+
+msgid "Suggest replies in this chat"
+msgstr ""
+
+msgid "Reply assistant"
+msgstr ""
+
+msgid "Suggest replies"
+msgstr ""
+
+msgid "Offers a button in the chats you choose that reads the latest messages and writes a reply for you to check and send. Numbers, e-mail addresses and passwords are removed before anything is sent."
+msgstr ""
+
+msgid "Assistant address"
+msgstr ""
+
+msgid "An OpenAI-compatible server, such as a LiteLLM proxy."
+msgstr ""
+
+msgid "Model"
+msgstr ""
+
+msgid "The model name the server knows."
+msgstr ""
+
+msgid "Assistant name"
+msgstr ""
+
+msgid "A suggested reply goes out signed with this name instead of the attendant's."
+msgstr ""
+
+msgid "Knowledge base"
+msgstr ""
+
+msgid "A text file with what the assistant may answer: how to open a ticket, simple fixes. Do not put internal or personal data in it."
+msgstr ""
+
+msgid "Choose file…"
+msgstr ""
+
+msgid "Choose the knowledge base"
+msgstr ""
+
+msgid "Text"
+msgstr ""
+
+msgid "Set the assistant's address in Settings first."
+msgstr ""
+
+msgid "Could not read the knowledge base: {error}"
+msgstr ""
+
+msgid "The assistant did not answer: {error}"
+msgstr ""
+
+msgid "empty answer"
+msgstr ""
+
+msgid "There is nothing to answer yet."
+msgstr ""
+
+msgid "Calling this chat is not available on Teams."
+msgstr ""
+
+#: src/ui/settings.rs
+msgid "API key"
+msgstr ""
+
+#: src/ui/settings.rs
+msgid "Key saved"
+msgstr ""
+
+#: src/ui/settings.rs
+msgid "Paste the key"
+msgstr ""
+
+#: src/ui/settings.rs
+msgid "Only for an online service such as Google AI Studio. It is kept in the system's keyring, never in the settings file."
 msgstr ""

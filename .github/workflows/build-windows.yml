@@ -52,7 +52,7 @@ jobs:
           # 1. Portable ZIP
           $portableDir = "dist\$baseName-portable"
           New-Item -ItemType Directory -Force $portableDir | Out-Null
-          Copy-Item "target\x86_64-pc-windows-msvc\release\parley-hub.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\zapfast-portable.txt $portableDir
+          Copy-Item "target\x86_64-pc-windows-msvc\release\parley-hub.exe", "target\x86_64-pc-windows-msvc\release\parley-hub-calls.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\zapfast-portable.txt $portableDir
           $zipPath = "dist\$baseName-portable.zip"
           Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -Force
           Remove-Item -Recurse -Force $portableDir
@@ -65,7 +65,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $msiPayload = (New-Item -ItemType Directory -Force "dist\msi-payload").FullName
-          Copy-Item "target\x86_64-pc-windows-msvc\release\parley-hub.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\windows\zapfast-installer.txt $msiPayload
+          Copy-Item "target\x86_64-pc-windows-msvc\release\parley-hub.exe", "target\x86_64-pc-windows-msvc\release\parley-hub-calls.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\windows\zapfast-installer.txt $msiPayload
           $msiPath = "dist\$baseName.msi"
           wix build packaging\windows\parley-hub.wxs `
             -arch x64 `

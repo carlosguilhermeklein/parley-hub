@@ -2503,7 +2503,144 @@ pub struct PictureEdit {
     pub crop: PictureCrop,
     /// Quarter turns clockwise already applied to the source.
     pub turns: u8,
+    /// What was drawn, written, stuck or blurred on it, in order.
+    pub marks: Vec<PictureMark>,
+    /// The tool the editor's pointer works with.
+    pub tool: PictureTool,
+    /// The colour new strokes and text take.
+    pub color: [u8; 3],
+    /// Text being typed, at its place, before it becomes a mark.
+    pub typing: Option<([f32; 2], String)>,
+    /// The mark being dragged or drawn, by its index in `marks`.
+    pub grabbed: Option<usize>,
 }
+
+/// Something put on a picture before it is sent. Places and sizes are in
+/// the turned picture's pixels, before the crop, as the editor shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PictureMark {
+    /// A line drawn by hand.
+    Stroke {
+        points: Vec<[f32; 2]>,
+        color: [u8; 3],
+        width: f32,
+    },
+    /// Text whose block starts at `at`, its top left; lines break at `\n`.
+    Text {
+        at: [f32; 2],
+        text: String,
+        color: [u8; 3],
+        size: f32,
+    },
+    /// An emoji centred on `at`, `size` pixels square.
+    Emoji {
+        at: [f32; 2],
+        emoji: String,
+        size: f32,
+    },
+    /// A region turned to coarse blocks, so what is in it cannot be read.
+    Blur { rect: [f32; 4] },
+}
+
+impl PictureMark {
+    /// The mark after the picture turns a quarter clockwise (or the other
+    /// way): `width` and `height` are the picture's before the turn.
+    pub fn turned(self, clockwise: bool, width: f32, height: f32) -> Self {
+        let turn = |point| turned_point(point, clockwise, width, height);
+        match self {
+            PictureMark::Stroke {
+                points,
+                color,
+                width: line,
+            } => PictureMark::Stroke {
+                points: points.into_iter().map(turn).collect(),
+                color,
+                width: line,
+            },
+            PictureMark::Text {
+                at,
+                text,
+                color,
+                size,
+            } => PictureMark::Text {
+                at: turn(at),
+                text,
+                color,
+                size,
+            },
+            PictureMark::Emoji { at, emoji, size } => PictureMark::Emoji {
+                at: turn(at),
+                emoji,
+                size,
+            },
+            PictureMark::Blur {
+                rect: [x, y, wide, tall],
+            } => {
+                let [ax, ay] = turn([x, y]);
+                let [bx, by] = turn([x + wide, y + tall]);
+                PictureMark::Blur {
+                    rect: [ax.min(bx), ay.min(by), (ax - bx).abs(), (ay - by).abs()],
+                }
+            }
+        }
+    }
+
+    /// The mark moved by `dx`, `dy` pixels.
+    pub fn moved(&mut self, dx: f32, dy: f32) {
+        match self {
+            PictureMark::Stroke { points, .. } => {
+                for point in points {
+                    point[0] += dx;
+                    point[1] += dy;
+                }
+            }
+            PictureMark::Text { at, .. } | PictureMark::Emoji { at, .. } => {
+                at[0] += dx;
+                at[1] += dy;
+            }
+            PictureMark::Blur { rect } => {
+                rect[0] += dx;
+                rect[1] += dy;
+            }
+        }
+    }
+}
+
+/// A point of a picture `width` by `height` after it turns a quarter.
+pub fn turned_point([x, y]: [f32; 2], clockwise: bool, width: f32, height: f32) -> [f32; 2] {
+    if clockwise {
+        [height - y, x]
+    } else {
+        [y, width - x]
+    }
+}
+
+/// What the picture editor's pointer does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PictureTool {
+    /// Moves the crop's edges and corners.
+    #[default]
+    Crop,
+    /// Draws by hand.
+    Draw,
+    /// Places text where it is clicked.
+    Text,
+    /// Moves the emoji placed on it.
+    Emoji,
+    /// Blurs the region dragged across.
+    Blur,
+}
+
+/// The colours strokes and text come in, white first.
+pub const PICTURE_COLORS: [[u8; 3]; 7] = [
+    [255, 255, 255],
+    [17, 17, 17],
+    [234, 67, 53],
+    [251, 188, 5],
+    [52, 168, 83],
+    [66, 133, 244],
+    [171, 71, 188],
+];
 
 impl PictureEdit {
     /// A whole, unturned picture from a staged attachment.
@@ -2520,6 +2657,33 @@ impl PictureEdit {
             height: height.max(1),
             crop: PictureCrop::full(width, height),
             turns: 0,
+            marks: Vec::new(),
+            tool: PictureTool::Crop,
+            color: PICTURE_COLORS[0],
+            typing: None,
+            grabbed: None,
+        }
+    }
+
+    /// The editor reopened on a picture edited before, as it was left.
+    pub fn from_origin(target: crate::app::AttachmentId, origin: PictureOrigin) -> Self {
+        Self {
+            crop: origin.crop,
+            turns: origin.turns,
+            marks: origin.marks,
+            ..Self::new(target, origin.source, origin.width, origin.height)
+        }
+    }
+
+    /// What is kept of the edit once it is applied.
+    pub fn origin(&self) -> PictureOrigin {
+        PictureOrigin {
+            source: self.source.clone(),
+            width: self.width,
+            height: self.height,
+            crop: self.crop,
+            turns: self.turns,
+            marks: self.marks.clone(),
         }
     }
 
@@ -2540,6 +2704,17 @@ impl PictureEdit {
         } else {
             self.crop.turned_counter_clockwise(width)
         };
+        let marks = self
+            .marks
+            .into_iter()
+            .map(|mark| mark.turned(clockwise, width as f32, height as f32))
+            .collect();
+        let typing = self.typing.map(|(at, text)| {
+            (
+                turned_point(at, clockwise, width as f32, height as f32),
+                text,
+            )
+        });
         Self {
             turns: if clockwise {
                 (self.turns + 1) % 4
@@ -2547,6 +2722,9 @@ impl PictureEdit {
                 (self.turns + 3) % 4
             },
             crop,
+            marks,
+            typing,
+            grabbed: None,
             ..self
         }
     }
@@ -2558,8 +2736,67 @@ impl PictureEdit {
         Self {
             crop: PictureCrop::full(self.width, self.height),
             turns: 0,
+            marks: Vec::new(),
+            typing: None,
+            grabbed: None,
             ..self
         }
+    }
+
+    /// Takes back the last mark.
+    pub fn undo(&mut self) {
+        self.marks.pop();
+        self.grabbed = None;
+    }
+
+    /// The size new text is written at: a sixteenth of the picture's longer
+    /// side, so it reads the same on a phone's photo as on a screenshot.
+    pub fn text_size(&self) -> f32 {
+        let (width, height) = self.displayed_size();
+        (width.max(height) as f32 / 16.0).max(12.0)
+    }
+
+    /// The width of a stroke drawn by hand.
+    pub fn stroke_width(&self) -> f32 {
+        let (width, height) = self.displayed_size();
+        (width.max(height) as f32 / 160.0).max(2.0)
+    }
+
+    /// The side of a new emoji: a fifth of the picture's shorter side.
+    pub fn emoji_size(&self) -> f32 {
+        let (width, height) = self.displayed_size();
+        (width.min(height) as f32 / 5.0).max(24.0)
+    }
+
+    /// Places an emoji in the middle of what is kept, ready to be dragged.
+    pub fn add_emoji(&mut self, emoji: &str) {
+        let crop = self.crop;
+        self.marks.push(PictureMark::Emoji {
+            at: [
+                crop.x as f32 + crop.width as f32 / 2.0,
+                crop.y as f32 + crop.height as f32 / 2.0,
+            ],
+            emoji: emoji.to_owned(),
+            size: self.emoji_size(),
+        });
+        self.tool = PictureTool::Emoji;
+    }
+
+    /// Turns the text being typed into a mark; empty text is dropped.
+    pub fn commit_typing(&mut self) {
+        let Some((at, text)) = self.typing.take() else {
+            return;
+        };
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.marks.push(PictureMark::Text {
+            at,
+            text: text.to_owned(),
+            color: self.color,
+            size: self.text_size(),
+        });
     }
 }
 
@@ -2573,6 +2810,7 @@ pub struct PictureOrigin {
     pub height: u32,
     pub crop: PictureCrop,
     pub turns: u8,
+    pub marks: Vec<PictureMark>,
 }
 
 /// A picture on its way to becoming a sticker.
@@ -3292,6 +3530,24 @@ pub enum Action {
     SetAttendantEnabled(bool),
     /// Sets the attendant name prefixed to outgoing messages.
     SetAttendantName(String),
+    /// Turns the reply assistant on or off for this number.
+    SetAssistantEnabled(bool),
+    /// Sets the assistant's address.
+    SetAssistantUrl(String),
+    /// Sets the model the assistant asks for.
+    SetAssistantModel(String),
+    /// Sets the name the assistant's replies are signed with.
+    SetAssistantName(String),
+    /// Saves the assistant's API key; an empty one forgets it.
+    SetAssistantKey(crate::assistant::ApiKey),
+    /// Asks for the assistant's knowledge base file.
+    PickAssistantKnowledge,
+    /// Forgets the assistant's knowledge base file.
+    RemoveAssistantKnowledge,
+    /// Offers the assistant in a chat, or stops offering it.
+    SetAssistantChat(ChatId, bool),
+    /// Asks the assistant to suggest a reply in a chat.
+    SuggestReply(ChatId),
     SendFiles(Vec<PathBuf>),
     /// Clipboard image as straight-alpha RGBA.
     PasteImage {

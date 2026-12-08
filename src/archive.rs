@@ -19,8 +19,8 @@ pub use calls::CALL_LOG_LIMIT;
 mod drafts;
 mod encryption;
 pub use encryption::{
-    archive_key_identity, copy_archive_key, forget_archive_key, forget_xmpp_password,
-    set_xmpp_password, xmpp_password,
+    archive_key_identity, assistant_key, copy_archive_key, forget_archive_key,
+    forget_xmpp_password, set_assistant_key, set_xmpp_password, xmpp_password,
 };
 mod favorites;
 pub use favorites::Favorite;

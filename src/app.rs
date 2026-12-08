@@ -681,6 +681,11 @@ pub struct App {
     pub composer_tools_open: bool,
     /// Whether the composer attendant signature popover is open or closing.
     pub attendant_menu_open: bool,
+    /// The chat whose suggested reply the assistant is writing.
+    pub(crate) assistant_waiting: Option<ChatId>,
+    /// Chats whose composer holds a reply the assistant suggested: it goes
+    /// out under the assistant's name.
+    pub(crate) assistant_drafts: HashSet<ChatId>,
     /// In-chat audio player.
     pub player: Player,
     /// In-chat video player.
@@ -1729,6 +1734,8 @@ impl App {
             next_pending_id: 0,
             composer_tools_open: false,
             attendant_menu_open: false,
+            assistant_waiting: None,
+            assistant_drafts: HashSet::new(),
             player: Player::new(waker.clone()),
             video: crate::video::Player::new(waker.clone()),
             video_chat: None,
@@ -2374,9 +2381,9 @@ impl App {
         }
         crate::wallpaper::Look {
             color,
-            // Messages draws its conversations on a plain background.
+            // Messages and Teams draw their conversations on a plain background.
             doodles: self.settings.show_wallpaper
-                && self.palette.bubbles != crate::theme::BubbleStyle::Messages,
+                && self.palette.bubbles == crate::theme::BubbleStyle::WhatsApp,
             image: self
                 .account()
                 .settings
@@ -4962,6 +4969,21 @@ impl App {
                     self.message_receipts = Some(receipts);
                 }
             }
+            Event::AssistantKnowledgePicked(path) => {
+                if live {
+                    let account = self.account_mut();
+                    account.settings.assistant_knowledge = Some(path);
+                    account.mark_settings_dirty();
+                }
+            }
+            Event::ReplySuggested { chat, reply } => {
+                if self.assistant_waiting.as_ref() == Some(&chat) {
+                    self.assistant_waiting = None;
+                }
+                if live {
+                    self.reply_suggested(chat, reply);
+                }
+            }
             Event::ChatSoundPicked { chat, path } => {
                 crate::notify::play_sound(crate::settings::NotificationSound::Custom(path.clone()));
                 self.actions.push(Action::SetChatSound {
@@ -7173,7 +7195,14 @@ impl App {
         }
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
-        let text = self.account().settings.format_attendant_message(&text);
+        // A reply the assistant suggested goes out under its name.
+        let suggested = self.assistant_drafts.remove(&chat);
+        let settings = &self.account().settings;
+        let text = if suggested && settings.active_assistant_name().is_some() {
+            settings.format_assistant_message(&text)
+        } else {
+            settings.format_attendant_message(&text)
+        };
         self.backend.send(Command::SendText {
             chat,
             text,
@@ -7182,6 +7211,62 @@ impl App {
             preview,
         });
         self.follow_outgoing();
+    }
+
+    /// Asks the assistant for a reply to the chat's latest messages. Only
+    /// their text goes, redacted, and only on this click.
+    fn suggest_reply(&mut self, chat: ChatId) {
+        if self.assistant_waiting.is_some() || !self.is_whatsapp() {
+            return;
+        }
+        let settings = &self.account().settings;
+        if !settings.assistant_in(&chat) {
+            return;
+        }
+        let turns = self
+            .conversations
+            .get(&chat)
+            .map(|conversation| crate::assistant::turns(&conversation.messages))
+            .unwrap_or_default();
+        if !turns.iter().any(|turn| !turn.from_me) {
+            let text = crate::i18n::gettext(self.locale, "There is nothing to answer yet.");
+            self.toast(text);
+            return;
+        }
+        let request = crate::assistant::Request {
+            url: settings.assistant_url.clone(),
+            model: settings.assistant_model.clone(),
+            name: settings.assistant_name.clone(),
+            knowledge: settings.assistant_knowledge.clone(),
+            turns,
+        };
+        self.assistant_waiting = Some(chat.clone());
+        self.backend.send(Command::SuggestReply { chat, request });
+    }
+
+    /// Puts the assistant's suggestion in the chat's composer for a person
+    /// to read and send, or says why there is none.
+    fn reply_suggested(&mut self, chat: ChatId, reply: Result<String, String>) {
+        let text = match reply {
+            Ok(text) => text,
+            Err(error) => {
+                self.toast(error);
+                return;
+            }
+        };
+        if self.open_chat.as_deref() == Some(chat.as_str()) {
+            if self.editing.is_some() {
+                return;
+            }
+            self.composer = text;
+            self.composer_mentions.clear();
+            self.emoji_start = None;
+            self.mention_start = None;
+            self.focus_composer = true;
+        } else {
+            self.drafts.insert(chat.clone(), text);
+        }
+        self.assistant_drafts.insert(chat);
     }
 
     /// Snapshots selected mentions before the view queues an attachment send.
@@ -7764,15 +7849,9 @@ impl App {
         });
         // Each network wears its own colour, so the account on screen reads at a glance.
         let palette = if self.is_teams() {
-            palette.with_accent(
-                egui::Color32::from_rgb(0x62, 0x64, 0xa7),
-                egui::Color32::from_rgb(0x7b, 0x7e, 0xc4),
-            )
+            palette.teams()
         } else if self.is_xmpp() {
-            palette.with_accent(
-                egui::Color32::from_rgb(0xd9, 0x62, 0x0b),
-                egui::Color32::from_rgb(0xe8, 0x7a, 0x2c),
-            )
+            palette.spark()
         } else {
             palette
         };
@@ -9251,6 +9330,51 @@ impl App {
                 account.settings.attendant_name = name;
                 account.mark_settings_dirty();
             }
+            Action::SetAssistantEnabled(enabled) => {
+                let account = self.account_mut();
+                account.settings.assistant_enabled = enabled;
+                account.mark_settings_dirty();
+            }
+            Action::SetAssistantUrl(url) => {
+                let account = self.account_mut();
+                account.settings.assistant_url = url;
+                account.mark_settings_dirty();
+            }
+            Action::SetAssistantModel(model) => {
+                let account = self.account_mut();
+                account.settings.assistant_model = model;
+                account.mark_settings_dirty();
+            }
+            Action::SetAssistantName(name) => {
+                let account = self.account_mut();
+                account.settings.assistant_name = name;
+                account.mark_settings_dirty();
+            }
+            Action::SetAssistantKey(crate::assistant::ApiKey(key)) => {
+                let key = key.trim().to_owned();
+                let account = self.account_mut();
+                account.settings.assistant_key_saved = !key.is_empty();
+                account.mark_settings_dirty();
+                self.backend.send(Command::SetAssistantKey(
+                    (!key.is_empty()).then_some(crate::assistant::ApiKey(key)),
+                ));
+            }
+            Action::PickAssistantKnowledge => self.backend.send(Command::PickAssistantKnowledge),
+            Action::RemoveAssistantKnowledge => {
+                let account = self.account_mut();
+                if account.settings.assistant_knowledge.take().is_some() {
+                    account.mark_settings_dirty();
+                }
+            }
+            Action::SetAssistantChat(chat, on) => {
+                let account = self.account_mut();
+                account.settings.assistant_chats.retain(|id| *id != chat);
+                if on {
+                    account.settings.assistant_chats.push(chat);
+                }
+                account.mark_settings_dirty();
+            }
+            Action::SuggestReply(chat) => self.suggest_reply(chat),
             Action::SendFiles(paths) => {
                 self.stage_files(paths);
                 if !self.pending.is_empty() {
@@ -9312,14 +9436,8 @@ impl App {
                     // with the crop it had, so cropping it again does not
                     // stack another lossy pass on the one before it.
                     if let Some(origin) = self.picture_origins.get(&target).cloned() {
-                        self.picture_edit = Some(crate::model::PictureEdit {
-                            target,
-                            source: origin.source,
-                            width: origin.width,
-                            height: origin.height,
-                            crop: origin.crop,
-                            turns: origin.turns,
-                        });
+                        self.picture_edit =
+                            Some(crate::model::PictureEdit::from_origin(target, origin));
                     } else if Pending::is_picture_file(&path) {
                         // Its size has to be read before the cropper can open
                         // on it, and only this answer may open it.
@@ -9329,19 +9447,12 @@ impl App {
                 }
             }
             Action::ApplyPictureEdit => {
-                if let Some(edit) = self.picture_edit.take() {
+                if let Some(mut edit) = self.picture_edit.take() {
+                    // Text still being typed is kept with the rest.
+                    edit.commit_typing();
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
-                    self.picture_applying.insert(
-                        edit.target,
-                        crate::model::PictureOrigin {
-                            source: edit.source.clone(),
-                            width: edit.width,
-                            height: edit.height,
-                            crop: edit.crop,
-                            turns: edit.turns,
-                        },
-                    );
+                    self.picture_applying.insert(edit.target, edit.origin());
                     self.backend.send(Command::ApplyPictureEdit {
                         target: edit.target,
                         source: edit.source,
@@ -9349,6 +9460,7 @@ impl App {
                         height: edit.height,
                         crop: edit.crop,
                         turns: edit.turns,
+                        marks: edit.marks,
                     });
                 }
             }
@@ -14536,6 +14648,7 @@ mod tests {
                 height: 6,
                 crop: crate::model::PictureCrop::full(8, 6),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         let first_id = app.account().id.clone();
@@ -23150,6 +23263,90 @@ mod tests {
         assert!(app.at_bottom);
     }
 
+    /// The assistant asks only in the chats it is offered in, with the
+    /// conversation redacted; its suggestion lands in the composer and goes
+    /// out under its name, while what the person writes keeps the attendant's.
+    #[test]
+    fn a_suggested_reply_waits_in_the_composer_and_goes_out_under_the_assistant() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let chat = "fixture@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        let mut question = message(chat, "q", 1);
+        question.content = Content::text("meu cpf é 123.456.789-09, como abro chamado?");
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .messages
+            .push(question);
+        let ctx = egui::Context::default();
+        app.apply(Action::SetAttendantName("carlos".into()), &ctx);
+        app.apply(Action::SetAttendantEnabled(true), &ctx);
+        app.apply(Action::SetAssistantEnabled(true), &ctx);
+        app.apply(Action::SetAssistantName("Gotinha".into()), &ctx);
+        app.apply(Action::SetAssistantUrl("http://proxy:4000".into()), &ctx);
+
+        // Not offered in this chat yet: nothing is asked.
+        app.apply(Action::SuggestReply(chat.into()), &ctx);
+        assert!(app.assistant_waiting.is_none());
+
+        app.apply(Action::SetAssistantChat(chat.into(), true), &ctx);
+        app.apply(Action::SuggestReply(chat.into()), &ctx);
+        assert_eq!(app.assistant_waiting.as_deref(), Some(chat));
+        let request = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                Command::SuggestReply { request, .. } => Some(request),
+                _ => None,
+            })
+            .expect("the assistant is asked");
+        assert_eq!(request.turns.len(), 1);
+        assert!(!request.turns[0].text.contains("123.456"));
+        assert!(request.turns[0].text.contains("[número removido]"));
+
+        app.apply_backend_event(
+            Event::ReplySuggested {
+                chat: chat.into(),
+                reply: Ok("Abra pelo TomTicket.".into()),
+            },
+            true,
+        );
+        assert!(app.assistant_waiting.is_none());
+        assert_eq!(app.composer, "Abra pelo TomTicket.");
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: app.composer.clone(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        let sent: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::SendText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["*Gotinha:*\nAbra pelo TomTicket."]);
+
+        // The next message, written by the person, is the attendant's.
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "mais alguma dúvida?".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        let sent: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::SendText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["*carlos:*\nmais alguma dúvida?"]);
+    }
+
     #[test]
     fn attendant_signature_applies_to_outgoing_text_and_captions() {
         let mut app = app();
@@ -24501,6 +24698,7 @@ mod tests {
                 height: 4,
                 crop: crate::model::PictureCrop::full(4, 4),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         // Unstaged while its crop is still being written.

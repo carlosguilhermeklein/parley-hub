@@ -1,10 +1,32 @@
-//! Crops and turns a picture on its way out, so an attachment can be trimmed
-//! before it is sent.
+//! Crops and turns a picture on its way out, and puts on it what the editor
+//! drew, wrote, stuck and blurred (`picture_marks`), so an attachment can be
+//! trimmed and marked before it is sent.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use crate::model::{PictureCrop, PictureSource};
+use crate::model::{PictureCrop, PictureMark, PictureSource};
+
+/// What the editor did to a picture: the turn, the marks on the turned
+/// picture, and the region kept of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Edit<'a> {
+    pub crop: PictureCrop,
+    pub turns: u8,
+    pub marks: &'a [PictureMark],
+}
+
+#[cfg(test)]
+impl Edit<'_> {
+    /// Only a crop and a turn, with nothing on the picture.
+    pub fn plain(crop: PictureCrop, turns: u8) -> Edit<'static> {
+        Edit {
+            crop,
+            turns,
+            marks: &[],
+        }
+    }
+}
 
 /// Quality of an opaque picture written back. The send path passes a JPEG
 /// through untouched, so this is the only lossy step for one.
@@ -55,26 +77,21 @@ pub fn inspect(bytes: &[u8]) -> Result<(u32, u32), String> {
     Ok((picture.width(), picture.height()))
 }
 
-/// The picture turned by whole quarter turns clockwise, then cropped. The
-/// crop is measured in the turned picture, which is what the editor showed.
-pub fn edit(bytes: &[u8], crop: PictureCrop, turns: u8) -> Result<Edited, String> {
+/// The picture turned by whole quarter turns clockwise, marked, then
+/// cropped. The marks and the crop are measured in the turned picture,
+/// which is what the editor showed.
+pub fn edit(bytes: &[u8], edit: Edit<'_>) -> Result<Edited, String> {
     let picture = image::load_from_memory(bytes)
         .map_err(|error| format!("This picture could not be read: {error}"))?
         .to_rgba8();
-    turned_and_cropped(picture, crop, turns)
+    turned_and_cropped(picture, edit)
 }
 
 /// The same for a pasted picture, which has no file to read back.
-pub fn edit_pasted(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    crop: PictureCrop,
-    turns: u8,
-) -> Result<Edited, String> {
+pub fn edit_pasted(rgba: &[u8], width: u32, height: u32, edit: Edit<'_>) -> Result<Edited, String> {
     let picture = image::RgbaImage::from_raw(width.max(1), height.max(1), rgba.to_vec())
         .ok_or_else(|| "This picture could not be read".to_owned())?;
-    turned_and_cropped(picture, crop, turns)
+    turned_and_cropped(picture, edit)
 }
 
 /// Turns and crops a staged picture, writes the result in `dir` beside the
@@ -84,15 +101,14 @@ pub fn write(
     source: &PictureSource,
     width: u32,
     height: u32,
-    crop: PictureCrop,
-    turns: u8,
+    changes: Edit<'_>,
     dir: &Path,
 ) -> Result<PathBuf, String> {
     let picture = match source {
         PictureSource::File(path) => std::fs::read(path)
             .map_err(|error| error.to_string())
-            .and_then(|bytes| edit(&bytes, crop, turns)),
-        PictureSource::Pasted(rgba) => edit_pasted(rgba, width, height, crop, turns),
+            .and_then(|bytes| edit(&bytes, changes)),
+        PictureSource::Pasted(rgba) => edit_pasted(rgba, width, height, changes),
     }?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let name = super::sticker_store::content_hash(&picture.bytes);
@@ -101,18 +117,16 @@ pub fn write(
     Ok(path)
 }
 
-/// Turns the picture, keeps the region, and writes it out.
-fn turned_and_cropped(
-    picture: image::RgbaImage,
-    crop: PictureCrop,
-    turns: u8,
-) -> Result<Edited, String> {
-    let picture = match turns % 4 {
+/// Turns the picture, marks it, keeps the region, and writes it out.
+fn turned_and_cropped(picture: image::RgbaImage, edit: Edit<'_>) -> Result<Edited, String> {
+    let Edit { crop, turns, marks } = edit;
+    let mut picture = match turns % 4 {
         1 => image::imageops::rotate90(&picture),
         2 => image::imageops::rotate180(&picture),
         3 => image::imageops::rotate270(&picture),
         _ => picture,
     };
+    super::picture_marks::draw(&mut picture, marks);
     let (width, height) = picture.dimensions();
     let crop = crop.clamped(width, height);
     let kept =
@@ -234,13 +248,15 @@ mod tests {
     fn a_crop_keeps_only_the_region_it_names() {
         let bytes = edit(
             &png(800, 600),
-            PictureCrop {
-                x: 100,
-                y: 50,
-                width: 200,
-                height: 120,
-            },
-            0,
+            Edit::plain(
+                PictureCrop {
+                    x: 100,
+                    y: 50,
+                    width: 200,
+                    height: 120,
+                },
+                0,
+            ),
         )
         .expect("edits");
         assert_eq!(decoded(&bytes).dimensions(), (200, 120));
@@ -248,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_clockwise_moves_the_top_left_to_the_top_right() {
-        let bytes = edit(&png(4, 2), PictureCrop::full(2, 4), 1).expect("edits");
+        let bytes = edit(&png(4, 2), Edit::plain(PictureCrop::full(2, 4), 1)).expect("edits");
         let picture = decoded(&bytes);
         assert_eq!(picture.dimensions(), (2, 4));
         // The red corner started top-left of a wide picture, so turning
@@ -271,13 +287,15 @@ mod tests {
         // The same region the editor showed, in the turned picture.
         let bytes = edit(
             &png(4, 2),
-            PictureCrop {
-                x: 1,
-                y: 0,
-                width: 1,
-                height: 2,
-            },
-            1,
+            Edit::plain(
+                PictureCrop {
+                    x: 1,
+                    y: 0,
+                    width: 1,
+                    height: 2,
+                },
+                1,
+            ),
         )
         .expect("edits");
         let picture = decoded(&bytes);
@@ -304,7 +322,7 @@ mod tests {
                 image::ExtendedColorType::Rgba8,
             )
             .expect("encodes");
-        let edited = edit(&source, PictureCrop::full(8, 8), 0).expect("edits");
+        let edited = edit(&source, Edit::plain(PictureCrop::full(8, 8), 0)).expect("edits");
         assert_eq!(edited.extension, "png");
         let picture = decoded(&edited);
         assert_eq!(picture.get_pixel(2, 2)[3], 0);
@@ -313,7 +331,7 @@ mod tests {
 
     #[test]
     fn an_opaque_picture_is_written_as_a_jpeg() {
-        let edited = edit(&png(8, 8), PictureCrop::full(8, 8), 0).expect("edits");
+        let edited = edit(&png(8, 8), Edit::plain(PictureCrop::full(8, 8), 0)).expect("edits");
         assert_eq!(edited.extension, "jpg");
     }
 
@@ -323,7 +341,13 @@ mod tests {
         let (width, height) = (4u32, 2u32);
         let mut rgba = [0u8, 0, 255, 255].repeat((width * height) as usize);
         rgba[..4].copy_from_slice(&[255, 0, 0, 255]);
-        let bytes = edit_pasted(&rgba, width, height, PictureCrop::full(2, 4), 1).expect("edits");
+        let bytes = edit_pasted(
+            &rgba,
+            width,
+            height,
+            Edit::plain(PictureCrop::full(2, 4), 1),
+        )
+        .expect("edits");
         let picture = decoded(&bytes);
         assert_eq!(picture.dimensions(), (2, 4));
         let top_right = picture.get_pixel(1, 0);
@@ -335,7 +359,7 @@ mod tests {
 
     #[test]
     fn a_pasted_picture_that_is_not_rgba_is_refused() {
-        assert!(edit_pasted(&[0, 0, 0], 4, 4, PictureCrop::full(4, 4), 0).is_err());
+        assert!(edit_pasted(&[0, 0, 0], 4, 4, Edit::plain(PictureCrop::full(4, 4), 0)).is_err());
     }
 
     #[test]
@@ -354,8 +378,7 @@ mod tests {
             &PictureSource::File(source.clone()),
             800,
             600,
-            crop,
-            0,
+            Edit::plain(crop, 0),
             &dir,
         )
         .expect("writes the crop");
@@ -366,18 +389,62 @@ mod tests {
         assert_eq!(read(&written).dimensions(), (200, 120));
         // The same crop of the same picture lands on the same name, so a
         // second look at it writes nothing new.
-        let again =
-            write(&PictureSource::File(source), 800, 600, crop, 0, &dir).expect("writes it again");
+        let again = write(
+            &PictureSource::File(source),
+            800,
+            600,
+            Edit::plain(crop, 0),
+            &dir,
+        )
+        .expect("writes it again");
         assert_eq!(again, written);
         // A pasted picture goes the same way, from the pixels it was given.
         let pasted = std::sync::Arc::new([0u8, 0, 255, 255].repeat(800 * 600));
-        let pasted = write(&PictureSource::Pasted(pasted), 800, 600, crop, 0, &dir)
-            .expect("writes the pasted crop");
+        let pasted = write(
+            &PictureSource::Pasted(pasted),
+            800,
+            600,
+            Edit::plain(crop, 0),
+            &dir,
+        )
+        .expect("writes the pasted crop");
         assert_eq!(read(&pasted).dimensions(), (200, 120));
     }
 
     fn read(path: &Path) -> image::RgbaImage {
         image::open(path).expect("decodes").to_rgba8()
+    }
+
+    #[test]
+    fn marks_go_on_the_turned_picture_before_the_crop() {
+        // A wide picture turned to tall: the stroke along the top of the
+        // turned picture lands in the crop kept of its top half.
+        let marks = [PictureMark::Stroke {
+            points: vec![[0.0, 1.0], [2.0, 1.0]],
+            color: [255, 255, 255],
+            width: 2.0,
+        }];
+        let edited = edit(
+            &png(4, 2),
+            Edit {
+                crop: PictureCrop {
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 2,
+                },
+                turns: 1,
+                marks: &marks,
+            },
+        )
+        .expect("edits");
+        let picture = decoded(&edited);
+        assert_eq!(picture.dimensions(), (2, 2));
+        let white = picture.get_pixel(0, 1);
+        assert!(
+            white.0[..3].iter().all(|&channel| channel > 200),
+            "got {white:?}"
+        );
     }
 
     #[test]
@@ -388,8 +455,7 @@ mod tests {
             &PictureSource::File(dir.join("gone.png")),
             4,
             4,
-            PictureCrop::full(4, 4),
-            0,
+            Edit::plain(PictureCrop::full(4, 4), 0),
             &dir,
         )
         .expect_err("refuses");
