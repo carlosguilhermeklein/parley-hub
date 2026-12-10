@@ -700,8 +700,17 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     let copy_number_label = crate::i18n::gettext(app.locale, "Copy number");
                     let close_label = crate::i18n::gettext(app.locale, "Close chat");
                     let search_label = crate::i18n::gettext(app.locale, "Search messages");
-                    let voice_call_label = crate::i18n::gettext(app.locale, "Voice call");
-                    let video_call_label = crate::i18n::gettext(app.locale, "Video call");
+                    let meeting = joins_meeting(app, &chat.id);
+                    let voice_call_label = if meeting {
+                        crate::i18n::gettext(app.locale, "Join meeting")
+                    } else {
+                        crate::i18n::gettext(app.locale, "Voice call")
+                    };
+                    let video_call_label = if meeting {
+                        crate::i18n::gettext(app.locale, "Join meeting with video")
+                    } else {
+                        crate::i18n::gettext(app.locale, "Video call")
+                    };
                     let attention_label = crate::i18n::gettext(app.locale, "Call attention");
                     let width = widgets::menu_width(
                         ui,
@@ -895,7 +904,12 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             )
                         } else {
                             (
-                                crate::i18n::gettext(app.locale, "Voice call").into_owned(),
+                                if joins_meeting(app, &chat.id) {
+                                    crate::i18n::gettext(app.locale, "Join meeting")
+                                } else {
+                                    crate::i18n::gettext(app.locale, "Voice call")
+                                }
+                                .into_owned(),
                                 Icon::Phone,
                                 palette.secondary,
                                 Action::StartCall(chat.id.clone()),
@@ -923,7 +937,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             app.actions.push(call);
                         }
                         if !call_here && video_calls {
-                            let tip = crate::i18n::gettext(app.locale, "Video call");
+                            let tip = if joins_meeting(app, &chat.id) {
+                                crate::i18n::gettext(app.locale, "Join meeting with video")
+                            } else {
+                                crate::i18n::gettext(app.locale, "Video call")
+                            };
                             if palette.vibrant() {
                                 ui.add_space(BUTTON_GAP);
                             }
@@ -5751,8 +5769,8 @@ pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
 /// (`calls::GROUP_CALLS_ENABLED`). Never the chat with ourselves, a channel or
 /// a broadcast list.
 /// Whether the account on screen can call in `chat`: a WhatsApp person or
-/// group, or on Windows a one-to-one or group Teams chat (not a channel or a
-/// meeting's chat).
+/// group, or on Windows a one-to-one or group Teams chat, or a Teams
+/// meeting's chat, whose call joins the meeting (never a channel).
 pub(crate) fn can_call(app: &App, chat: &crate::model::Chat) -> bool {
     if app.is_whatsapp() {
         callable(chat, app.me.as_deref())
@@ -5761,10 +5779,15 @@ pub(crate) fn can_call(app: &App, chat: &crate::model::Chat) -> bool {
     }
 }
 
-/// Whether a Teams chat can be called: a one-to-one chat, or a group chat.
+/// Whether a Teams chat can be called: a one-to-one chat, a group chat, or
+/// a meeting's chat, whose call is joining the meeting.
 fn teams_callable(id: &str) -> bool {
-    id.ends_with("@unq.gbl.spaces")
-        || (id.starts_with("19:") && id.ends_with("@thread.v2") && !id.starts_with("19:meeting_"))
+    id.ends_with("@unq.gbl.spaces") || (id.starts_with("19:") && id.ends_with("@thread.v2"))
+}
+
+/// Whether the call buttons of `chat` join a Teams meeting rather than call.
+fn joins_meeting(app: &App, chat: &str) -> bool {
+    app.is_teams() && chat.starts_with("19:meeting_") && chat.ends_with("@thread.v2")
 }
 
 pub(crate) fn callable(chat: &crate::model::Chat, me: Option<&str>) -> bool {
@@ -13021,11 +13044,12 @@ mod tests {
     }
 
     #[test]
-    fn teams_calls_people_and_group_chats_but_not_channels_or_meetings() {
+    fn teams_calls_people_group_chats_and_meetings_but_not_channels() {
         assert!(teams_callable("19:a_b@unq.gbl.spaces"));
         assert!(teams_callable("19:abc@thread.v2"));
         assert!(!teams_callable("19:abc@thread.tacv2"));
-        assert!(!teams_callable("19:meeting_abc@thread.v2"));
+        // A meeting's chat joins its meeting.
+        assert!(teams_callable("19:meeting_abc@thread.v2"));
         assert!(!teams_callable("48:notes"));
     }
 

@@ -45,6 +45,13 @@ pub(super) enum CallOut {
         group: bool,
         generation: u64,
     },
+    /// Joins the meeting of a meeting chat, if someone has started it, under
+    /// the generation the window drew the call with.
+    Join {
+        chat: String,
+        video: bool,
+        generation: u64,
+    },
     Answer,
     Decline,
     Hangup,
@@ -72,6 +79,8 @@ pub enum CallIn {
     },
     /// People the call named, by id and name, so their tiles are named.
     People(Vec<(String, String)>),
+    /// The meeting asked to join has not been started.
+    NotRunning,
 }
 
 /// The helper's file name, beside Parley Hub's own.
@@ -143,7 +152,10 @@ pub(super) async fn run(
                 () = &mut wait => break,
                 request = calls.recv() => match request {
                     None => return,
-                    Some(CallOut::Place { chat, generation, video, .. }) => {
+                    Some(
+                        CallOut::Place { chat, generation, video, .. }
+                        | CallOut::Join { chat, generation, video },
+                    ) => {
                         report(CallIn::Update(
                             CallUpdate::placing(generation, chat, video).not_placed(),
                         ));
@@ -517,6 +529,29 @@ fn handle_request(
                 connected: false,
             });
         }
+        CallOut::Join {
+            chat,
+            video,
+            generation,
+        } => {
+            let mut update = CallUpdate::placing(generation, chat.clone(), video);
+            if !ready || live.is_some() {
+                report(CallIn::Update(update.not_placed()));
+                return;
+            }
+            send(ToHelper::Join { chat, video });
+            // A meeting is a group call that reads Connecting until we are in
+            // and someone else is too.
+            update.group = Some(GroupCall::default());
+            update.camera_on = video;
+            report(CallIn::Update(update.clone()));
+            *live = Some(Live {
+                update,
+                began: crate::util::now(),
+                group: true,
+                connected: false,
+            });
+        }
         CallOut::Answer => {
             let Some(call) = live.as_mut() else { return };
             if call.update.phase != CallPhase::Incoming {
@@ -653,6 +688,14 @@ fn apply(live: &mut Option<Live>, news: FromHelper, my_guid: &str, report: &impl
         }
         FromHelper::Gone => {
             finish(live, None, report);
+            return;
+        }
+        FromHelper::NotRunning => {
+            // Nothing happened: the call is not filed, only said.
+            if let Some(call) = live.take() {
+                report(CallIn::Update(call.update.not_placed()));
+            }
+            report(CallIn::NotRunning);
             return;
         }
         FromHelper::RingEnded { kind } => {
@@ -920,6 +963,63 @@ mod tests {
         assert!(live.is_none());
         assert!(seen.sent.borrow().is_empty());
         assert_eq!(seen.filed(), []);
+    }
+
+    fn join(generation: u64) -> CallOut {
+        CallOut::Join {
+            chat: "19:meeting_x@thread.v2".into(),
+            video: false,
+            generation,
+        }
+    }
+
+    #[test]
+    fn a_running_meeting_is_joined_and_goes_active_once_someone_else_is_in() {
+        let seen = Seen::default();
+        let mut live = None;
+        handle_request(true, &mut live, join(9), &seen.send(), &seen.report());
+        assert!(matches!(
+            seen.sent.borrow().as_slice(),
+            [ToHelper::Join { chat, video: false }] if chat == "19:meeting_x@thread.v2"
+        ));
+        assert!(live.as_ref().is_some_and(|call| call.group));
+        apply(&mut live, FromHelper::Connected, "a", &seen.report());
+        assert_ne!(seen.last().unwrap().phase, CallPhase::Active);
+        let roster = FromHelper::Roster {
+            people: vec![person("8:orgid:b", false, false)],
+        };
+        apply(&mut live, roster, "a", &seen.report());
+        assert_eq!(seen.last().unwrap().phase, CallPhase::Active);
+        handle_request(
+            true,
+            &mut live,
+            CallOut::Hangup,
+            &seen.send(),
+            &seen.report(),
+        );
+        assert_eq!(seen.filed(), [CallOutcome::Answered]);
+    }
+
+    #[test]
+    fn a_meeting_no_one_started_is_said_and_not_filed() {
+        let seen = Seen::default();
+        let mut live = None;
+        handle_request(true, &mut live, join(10), &seen.send(), &seen.report());
+        apply(&mut live, FromHelper::NotRunning, "a", &seen.report());
+        assert!(live.is_none());
+        assert_eq!(seen.last().unwrap().phase, CallPhase::Failed);
+        assert!(
+            seen.reported
+                .borrow()
+                .iter()
+                .any(|news| matches!(news, CallIn::NotRunning))
+        );
+        assert_eq!(seen.filed(), []);
+        // Nor is one asked before the engine is up.
+        let early = Seen::default();
+        handle_request(false, &mut live, join(11), &early.send(), &early.report());
+        assert!(early.sent.borrow().is_empty());
+        assert_eq!(early.last().unwrap().phase, CallPhase::Failed);
     }
 
     #[test]

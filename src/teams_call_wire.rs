@@ -28,6 +28,12 @@ pub enum ToHelper {
         callees: Vec<WireCallee>,
         video: bool,
     },
+    /// Joins the meeting of the meeting chat `chat` if it is running, with
+    /// the camera on when `video`.
+    Join {
+        chat: String,
+        video: bool,
+    },
     /// Answers the call that rings, with the camera on when `video`.
     Answer {
         video: bool,
@@ -85,6 +91,8 @@ pub enum FromHelper {
     },
     /// The engine let the call go without saying why.
     Gone,
+    /// The meeting asked to join is not running: no one has started it.
+    NotRunning,
     /// Someone calls us.
     Incoming {
         caller_mri: String,
@@ -285,6 +293,10 @@ mod tests {
                 }],
                 video: true,
             },
+            ToHelper::Join {
+                chat: "19:meeting_x@thread.v2".into(),
+                video: false,
+            },
             ToHelper::Answer { video: false },
             ToHelper::Mute { muted: true },
             ToHelper::Camera { on: true },
@@ -322,6 +334,7 @@ mod tests {
                 }],
             },
             FromHelper::VideoStopped { who: None },
+            FromHelper::NotRunning,
             FromHelper::Ask {
                 id: 3,
                 ask: Ask::TabCall {

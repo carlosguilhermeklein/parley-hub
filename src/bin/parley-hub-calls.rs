@@ -440,6 +440,37 @@ mod helper {
                     engine.start_call(spec)
                 });
             }
+            ToHelper::Join { chat, video } => {
+                if call.busy() {
+                    let _ = out.send(FromHelper::Ended {
+                        reason: WireEnd::Failed,
+                    });
+                    return;
+                }
+                let session = engine.session();
+                let meeting = match teams_calling::meeting::fetch_live_meeting(&session, &chat)
+                    .await
+                {
+                    Ok(meeting) => meeting,
+                    Err(error) => {
+                        log::warn!("parley-hub-calls: could not read the meeting's state: {error}");
+                        let _ = out.send(FromHelper::Ended {
+                            reason: WireEnd::Failed,
+                        });
+                        return;
+                    }
+                };
+                let Some(target) = meeting.and_then(|meeting| meeting.target()) else {
+                    let _ = out.send(FromHelper::NotRunning);
+                    return;
+                };
+                let spec = CallSpec::Meeting(target);
+                call.handle = Some(if video {
+                    engine.start_video_call(spec)
+                } else {
+                    engine.start_call(spec)
+                });
+            }
             ToHelper::Answer { video } => {
                 let Some(ring) = call.ring.take() else { return };
                 let mode = if video {

@@ -232,8 +232,8 @@ impl Worker {
     }
 
     /// Calls the other person of a one-to-one Teams chat, or every other
-    /// member of a group chat. A channel, a meeting's chat, or a session not
-    /// signed in fails at once on the call screen.
+    /// member of a group chat; in a meeting's chat, joins the meeting. A
+    /// channel, or a session not signed in, fails at once on the call screen.
     fn teams_place_call(
         &mut self,
         chat: ChatId,
@@ -243,6 +243,20 @@ impl Worker {
     ) {
         let placing = crate::calls::CallUpdate::placing(generation, chat.clone(), video);
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if meeting_chat(&chat) {
+            #[cfg(windows)]
+            let asked = self.ask_teams(Out::Call(super::teams_calls::CallOut::Join {
+                chat,
+                video,
+                generation,
+            }));
+            #[cfg(not(windows))]
+            let asked = false;
+            if !asked {
+                self.emit(Event::Call(Box::new(placing.not_placed())));
+            }
             return;
         }
         let my_guid = self
@@ -666,6 +680,16 @@ impl Worker {
                 remote,
                 from,
             }),
+            #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::NotRunning) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "This meeting has not started. Start it in Teams, then join it here.",
+                    )
+                    .into_owned(),
+                ));
+            }
             #[cfg(windows)]
             Incoming::Call(super::teams_calls::CallIn::People(people)) => {
                 // Named as contacts, so a call's tiles show who is on it.
@@ -1662,7 +1686,12 @@ fn group_callees(thread: &serde_json::Value, my_guid: &str) -> Vec<(String, Stri
 /// Whether a chat can be called as a group: a group chat, not a channel or
 /// a meeting's chat, which Teams calls as meetings.
 fn group_callable(chat: &str) -> bool {
-    chat.starts_with("19:") && chat.ends_with("@thread.v2") && !chat.starts_with("19:meeting_")
+    chat.starts_with("19:") && chat.ends_with("@thread.v2") && !meeting_chat(chat)
+}
+
+/// Whether a chat is a meeting's chat, whose call is its meeting.
+fn meeting_chat(chat: &str) -> bool {
+    chat.starts_with("19:meeting_") && chat.ends_with("@thread.v2")
 }
 
 /// The people a file is shared with: everyone in the chat but us.
@@ -1919,6 +1948,9 @@ mod tests {
         );
         assert!(group_callable("19:x@thread.v2"));
         assert!(!group_callable("19:meeting_x@thread.v2"));
+        assert!(meeting_chat("19:meeting_x@thread.v2"));
+        assert!(!meeting_chat("19:x@thread.v2"));
+        assert!(!meeting_chat("19:a_b@unq.gbl.spaces"));
         assert!(!group_callable("19:x@thread.tacv2"));
     }
 

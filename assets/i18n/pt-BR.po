@@ -4516,3 +4516,15 @@ msgstr "Cole a chave"
 #: src/ui/settings.rs
 msgid "Only for an online service such as Google AI Studio. It is kept in the system's keyring, never in the settings file."
 msgstr "Só para um serviço online, como o Google AI Studio. Ela fica guardada no cofre de senhas do sistema, nunca no arquivo de configurações."
+
+#: src/ui/conversation.rs
+msgid "Join meeting"
+msgstr "Entrar na reunião"
+
+#: src/ui/conversation.rs
+msgid "Join meeting with video"
+msgstr "Entrar na reunião com vídeo"
+
+#: src/backend/worker/teams.rs
+msgid "This meeting has not started. Start it in Teams, then join it here."
+msgstr "Esta reunião ainda não começou. Inicie-a no Teams e depois entre por aqui."

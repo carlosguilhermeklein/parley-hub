@@ -32,6 +32,7 @@ Tudo do ZapFast: mensagens, mídia, chamadas de voz e vídeo, histórico criptog
 - Enviar e receber arquivos.
 - Buscar pessoas no diretório, inclusive de outras organizações.
 - Chamadas de voz e vídeo, individuais ou em grupo: ligar, atender, silenciar, ligar a câmera e desligar (Windows; experimental).
+- Entrar numa reunião agendada pelo chat dela, com voz ou vídeo, depois que alguém já a iniciou no Teams (Windows; experimental).
 
 | Conversa | Equipes e canais |
 |---|---|
@@ -55,7 +56,7 @@ Nenhuma conta é obrigatória: use só as plataformas que precisar.
 
 ## Ainda não tem
 
-- Chamadas pelo Spark, e reuniões ou compartilhamento de tela pelo Teams.
+- Chamadas pelo Spark. No Teams, iniciar uma reunião (só dá para entrar numa que já começou) e compartilhar a tela.
 
 Os prints usam o modo demo, com conversas fictícias: `cargo run --features demo -- --demo-page hub`. As telas acima são as páginas `hub`, `chat`, `group-admin`, `teams`, `teams-channels` e `spark`, capturadas com `--demo-shot arquivo.png --demo-size 1280x800`.
 
