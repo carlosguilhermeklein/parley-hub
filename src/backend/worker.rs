@@ -13445,11 +13445,11 @@ async fn send_outgoing(
         if jid.is_group() {
             // Uses whatsapp-rust's send cache; only a miss queries the server,
             // exactly as encryption would. No separate burst of metadata queries.
-            let group = client
-                .groups()
-                .routing_info(&jid)
-                .await
-                .map_err(|error| error.to_string())?;
+            let group = client.groups().routing_info(&jid).await.map_err(|error| {
+                let error = error.to_string();
+                log_send_refusal("reading the group's members", &error);
+                error
+            })?;
             let lids = group
                 .participants
                 .iter()
@@ -13491,6 +13491,14 @@ async fn send_outgoing(
             )
             .await
             .map_err(|error| error.to_string());
+        if let Err(error) = &first {
+            let step = if jid.is_group() {
+                "sending to a group"
+            } else {
+                "sending to a person"
+            };
+            log_send_refusal(step, error);
+        }
         match first {
             Err(error) if !jid.is_group() && stale_primary_identity(&error) => {
                 // The contact's phone has a new identity key (a reinstall or a
@@ -13525,6 +13533,42 @@ async fn send_outgoing(
         id,
         error: result.err(),
     });
+}
+
+/// Logs which step of a send the server refused, and how, when it was a
+/// server's refusal: only its code and words, never who or what was sent.
+fn log_send_refusal(step: &str, error: &str) {
+    if let Some((code, text)) = server_refusal(error) {
+        log::warn!("send: the server refused {step}: code {code}, {text}");
+    }
+}
+
+/// The code and words of a server's refusal (`code=400, text=bad-request`),
+/// when an error is one.
+fn server_refusal(error: &str) -> Option<(u16, String)> {
+    let at = error.find("received a server error response")?;
+    let rest = &error[at..];
+    let field = |name: &str| {
+        let start = rest.find(name)? + name.len();
+        let value = &rest[start..];
+        Some(
+            value[..value.find(',').unwrap_or(value.len())]
+                .trim()
+                .to_owned(),
+        )
+    };
+    let code = field("code=")?.parse().ok()?;
+    let text = field("text=")?;
+    // Words only: an id or a number never reaches the log.
+    let text = if text
+        .chars()
+        .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_')
+    {
+        text
+    } else {
+        "(unreadable)".to_owned()
+    };
+    Some((code, text))
 }
 
 /// Whether a send failed because the contact's phone identity changed while
@@ -16232,6 +16276,20 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn a_servers_refusal_is_read_without_anything_else() {
+        let error = "Client error: received a server error response: code=400, \
+                     text=bad-request, class=None, backoff=None";
+        assert_eq!(server_refusal(error), Some((400, "bad-request".to_owned())));
+        // Anything but words stays out of the log.
+        let odd = "received a server error response: code=403, text=5511999@s.whatsapp.net";
+        assert_eq!(server_refusal(odd), Some((403, "(unreadable)".to_owned())));
+        assert_eq!(
+            server_refusal("no session for 5511999@s.whatsapp.net"),
+            None
+        );
+    }
 
     #[test]
     fn only_chat_history_chunks_say_history_is_loading() {
