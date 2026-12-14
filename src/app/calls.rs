@@ -236,6 +236,50 @@ impl App {
         self.call_remote_texture = None;
         self.call_member_frames.clear();
         self.call_member_textures.clear();
+        self.call_sharer = None;
+        self.call_screen_frame = None;
+        self.call_screen_texture = None;
+    }
+
+    /// Someone started or stopped sharing their screen on the call on screen.
+    pub(crate) fn handle_call_sharing(&mut self, sharing: bool, who: Option<String>) {
+        if self.call_account.as_ref() != Some(&self.account().id) || !self.call_live() {
+            return;
+        }
+        if sharing {
+            self.call_sharer = Some(who);
+        } else {
+            self.call_sharer = None;
+            self.call_screen_frame = None;
+            self.call_screen_texture = None;
+        }
+    }
+
+    /// The newest picture of the screen shared on the call on screen.
+    pub(crate) fn handle_call_screen(&mut self, picture: std::sync::Arc<egui::ColorImage>) {
+        if self.call_account.as_ref() != Some(&self.account().id) || !self.call_live() {
+            return;
+        }
+        // A picture means someone shares, even before the call names them.
+        self.call_sharer.get_or_insert(None);
+        self.call_screen_frame = Some(picture);
+    }
+
+    /// The name of whoever shares their screen on the call, when known.
+    pub(crate) fn call_sharer_name(&mut self) -> Option<String> {
+        let who = self.call_sharer.clone()??;
+        if let Some(person) = self
+            .call_people()
+            .into_iter()
+            .find(|person| person.id == who)
+        {
+            return Some(person.name);
+        }
+        // On a one-to-one call the one sharing is the peer.
+        self.call
+            .as_ref()
+            .is_some_and(|call| call.group.is_none())
+            .then(|| self.call_name())
     }
 
     /// A video call's newest pictures, from the account the call is on.
@@ -1011,6 +1055,53 @@ mod tests {
             app.call_member_frames.is_empty(),
             "a stopped camera leaves no frozen picture"
         );
+    }
+
+    /// A shared screen is kept while someone shares it, names them, and goes when they stop
+    /// or the call ends.
+    #[test]
+    fn a_shared_screen_lasts_as_long_as_the_sharing() {
+        use crate::calls::{GroupCall, Participant};
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let mut live = update(1, CallPhase::Active);
+        live.group = Some(GroupCall {
+            link: false,
+            caller: None,
+            participants: vec![Participant {
+                id: ADA.to_owned(),
+                joined: true,
+                video: false,
+            }],
+        });
+        app.handle_call_update(live);
+        let image = Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::WHITE));
+        app.handle_call_screen(image.clone());
+        assert!(app.call_screen_frame.is_some());
+        assert_eq!(
+            app.call_sharer,
+            Some(None),
+            "a picture means someone shares"
+        );
+        app.handle_call_sharing(true, Some(ADA.to_owned()));
+        assert_eq!(
+            app.call_sharer_name(),
+            Some(app.call_people()[0].name.clone())
+        );
+        app.handle_call_sharing(false, None);
+        assert!(app.call_screen_frame.is_none() && app.call_sharer.is_none());
+        app.handle_call_screen(image);
+        app.handle_call_update(ended(1, CallOutcome::Answered));
+        assert!(
+            app.call_screen_frame.is_none(),
+            "an ended call leaves no frozen screen"
+        );
+        // Nor does a screen arrive for a call that is not on.
+        app.handle_call_screen(Arc::new(egui::ColorImage::filled(
+            [2, 2],
+            egui::Color32::BLACK,
+        )));
+        assert!(app.call_screen_frame.is_none());
     }
 
     /// A call link from a message is joined here rather than opened in the browser, and is

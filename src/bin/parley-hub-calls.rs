@@ -50,6 +50,10 @@ mod helper {
     /// face, and a quarter of what a 640-pixel picture at 30 would cost.
     const FRAME_GAP: Duration = Duration::from_millis(66);
 
+    /// The most pictures a second of a shared screen: each is the size of
+    /// the screen, and slides and documents need few.
+    const SCREEN_GAP: Duration = Duration::from_millis(100);
+
     /// Frames waiting for the video pipe; past these, newer ones are dropped
     /// rather than held, so a slow app never sees old pictures.
     const FRAMES_QUEUED: usize = 4;
@@ -578,10 +582,21 @@ mod helper {
                 let who = match key {
                     VideoKey::LocalCamera => None,
                     VideoKey::Person(mri) => Some(mri),
-                    VideoKey::Screen | VideoKey::LocalScreen => return,
+                    VideoKey::Screen => Some(wire::SCREEN.to_owned()),
+                    VideoKey::LocalScreen => return,
                 };
                 call.sent.remove(&who);
                 FromHelper::VideoStopped { who }
+            }
+            Engine::ScreenShare(sharer) => {
+                let sharing = sharer.is_some();
+                if !sharing {
+                    call.sent.remove(&Some(wire::SCREEN.to_owned()));
+                }
+                FromHelper::Sharing {
+                    sharing,
+                    who: sharer.filter(|who| !who.is_empty()),
+                }
             }
             Engine::VideoReady => {
                 send_frames(call, frames);
@@ -645,16 +660,21 @@ mod helper {
         let Some(frames) = frames else { return };
         let now = Instant::now();
         for (key, picture) in pictures {
-            let who = match key {
-                VideoKey::LocalCamera => None,
-                VideoKey::Person(mri) => Some(mri),
-                VideoKey::Screen | VideoKey::LocalScreen => continue,
+            let (who, gap) = match key {
+                VideoKey::LocalCamera => (None, FRAME_GAP),
+                VideoKey::Person(mri) => (Some(mri), FRAME_GAP),
+                VideoKey::Screen => (Some(wire::SCREEN.to_owned()), SCREEN_GAP),
+                VideoKey::LocalScreen => continue,
             };
             if call
                 .sent
                 .get(&who)
-                .is_some_and(|last| now.duration_since(*last) < FRAME_GAP)
+                .is_some_and(|last| now.duration_since(*last) < gap)
             {
+                continue;
+            }
+            // The app refuses a frame past this, and would stop reading.
+            if picture.bgra.len() > wire::MAX_FRAME_BYTES {
                 continue;
             }
             let frame = Frame {

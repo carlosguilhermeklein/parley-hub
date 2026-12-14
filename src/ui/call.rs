@@ -47,6 +47,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let people = app.call_people();
     let me = app.call_self();
     let caller = app.call_caller_name();
+    // A screen someone shares takes the surface while it lasts.
+    let sharing = call.phase.is_live() && app.call_screen_frame.is_some();
+    let sharer = sharing.then(|| app.call_sharer_name()).flatten();
     // The whole window, minus the strip macOS keeps for the traffic lights.
     let screen = ctx.content_rect();
     let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
@@ -56,7 +59,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
             // A peer's picture is letterboxed in black, as any video is.
-            let backdrop = if call.video && call.remote_video && app.call_remote_frame.is_some() {
+            let backdrop = if sharing
+                || (call.video && call.remote_video && app.call_remote_frame.is_some())
+            {
                 Color32::BLACK
             } else {
                 palette.window
@@ -87,6 +92,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 };
                 if call.phase == CallPhase::Incoming {
                     ringing(ui, app, &call, &who, &palette, inner);
+                } else if sharing {
+                    shared_screen(ui, app, &call, sharer.as_deref(), &palette, inner);
                 } else if call.group.is_some() && !people.is_empty() {
                     group_live(ui, app, &call, &who, &palette, inner);
                 } else {
@@ -272,6 +279,72 @@ fn live(
     }
 
     corner_buttons(ui, app, call, area, remote.is_some());
+
+    let controls_row = bottom_row(ui, area, CONTROL, |ui| controls(ui, app, call, palette));
+    if app.call_devices_open && call.phase.is_live() {
+        let above = area.with_max_y(controls_row.top() - 20.0);
+        bottom_row(ui, above, PICKER_HEIGHT, |ui| {
+            devices(ui, app, call, palette)
+        });
+    }
+}
+
+/// A screen someone shares on the call, as large as the window allows above
+/// the controls, with who shares it and the call's length over it.
+fn shared_screen(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    call: &CallUpdate,
+    sharer: Option<&str>,
+    palette: &Palette,
+    area: Rect,
+) {
+    let locale = app.locale;
+    let screen = area.expand(PADDING);
+    let room = screen.with_max_y(area.bottom() - CONTROL - 12.0);
+    if let Some(image) = app.call_screen_frame.clone() {
+        let at = fit_inside(room, image_size(&image));
+        let texture = call_texture(
+            ui,
+            &mut app.call_screen_texture,
+            "zapfast-call-screen",
+            &image,
+        );
+        egui::Image::new((texture, at.size())).paint_at(ui, at);
+    }
+    let title = match sharer {
+        Some(name) => gettext(locale, "{name} is sharing their screen").replace("{name}", name),
+        None => gettext(locale, "Shared screen").into_owned(),
+    };
+    let title = ui
+        .painter()
+        .layout_no_wrap(title, theme::semibold(14.0), Color32::WHITE);
+    let line =
+        ui.painter()
+            .layout_no_wrap(status(locale, call), theme::medium(12.5), Color32::WHITE);
+    let inner = vec2(
+        title.size().x.max(line.size().x),
+        title.size().y + line.size().y,
+    );
+    let plate = Rect::from_center_size(
+        egui::pos2(area.center().x, area.top() + 4.0 + inner.y / 2.0 + 6.0),
+        inner + vec2(28.0, 12.0),
+    );
+    ui.painter()
+        .rect_filled(plate, CornerRadius::same(14), VIDEO_SCRIM);
+    let top = plate.top() + 6.0;
+    ui.painter().galley(
+        egui::pos2(plate.center().x - title.size().x / 2.0, top),
+        title.clone(),
+        Color32::WHITE,
+    );
+    ui.painter().galley(
+        egui::pos2(plate.center().x - line.size().x / 2.0, top + title.size().y),
+        line,
+        Color32::WHITE,
+    );
+
+    corner_buttons(ui, app, call, area, true);
 
     let controls_row = bottom_row(ui, area, CONTROL, |ui| controls(ui, app, call, palette));
     if app.call_devices_open && call.phase.is_live() {

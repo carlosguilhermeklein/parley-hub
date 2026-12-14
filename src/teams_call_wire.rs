@@ -117,8 +117,15 @@ pub enum FromHelper {
     Camera {
         on: bool,
     },
-    /// A picture stopped: our camera's (`who` empty) or a person's.
+    /// A picture stopped: our camera's (`who` empty), a person's, or the
+    /// shared screen's ([`SCREEN`]).
     VideoStopped {
+        who: Option<String>,
+    },
+    /// Someone shares their screen (`who`, when the call service names
+    /// them), or no one does any more (`sharing` false).
+    Sharing {
+        sharing: bool,
         who: Option<String>,
     },
     /// A question for the app's web view, answered with [`ToHelper::Reply`].
@@ -227,8 +234,11 @@ pub fn decode<T: for<'de> Deserialize<'de>>(line: &str) -> Option<T> {
     serde_json::from_str(line.trim()).ok()
 }
 
-/// One video frame on the video pipe: our camera's (`who` `None`) or a
-/// person's, as tightly packed BGRA.
+/// The `who` of the shared screen's frames: no person's id looks like it.
+pub const SCREEN: &str = "screen";
+
+/// One video frame on the video pipe: our camera's (`who` `None`), a
+/// person's, or the shared screen's ([`SCREEN`]), as tightly packed BGRA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub who: Option<String>,
@@ -335,6 +345,10 @@ mod tests {
             },
             FromHelper::VideoStopped { who: None },
             FromHelper::NotRunning,
+            FromHelper::Sharing {
+                sharing: true,
+                who: Some("8:orgid:c".into()),
+            },
             FromHelper::Ask {
                 id: 3,
                 ask: Ask::TabCall {

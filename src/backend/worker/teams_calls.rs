@@ -81,6 +81,11 @@ pub enum CallIn {
     People(Vec<(String, String)>),
     /// The meeting asked to join has not been started.
     NotRunning,
+    /// Someone shares their screen on the call (by id, when the call
+    /// service names them), or no one does any more.
+    Sharing { sharing: bool, who: Option<String> },
+    /// The newest picture of the shared screen.
+    Screen(Arc<egui::ColorImage>),
 }
 
 /// The helper's file name, beside Parley Hub's own.
@@ -374,6 +379,10 @@ fn color_image(width: u32, height: u32, mut pixels: Vec<u8>) -> egui::ColorImage
 /// tile from their photo to their picture at their first.
 fn show_picture(live: &mut Option<Live>, picture: Picture, report: &impl Fn(CallIn)) {
     let Some(call) = live.as_mut() else { return };
+    if picture.who.as_deref() == Some(wire::SCREEN) {
+        report(CallIn::Screen(picture.image));
+        return;
+    }
     let Some(who) = picture.who else {
         report(CallIn::Video {
             local: Some(picture.image),
@@ -668,6 +677,17 @@ fn apply(live: &mut Option<Live>, news: FromHelper, my_guid: &str, report: &impl
         FromHelper::Camera { on } => {
             call.update.camera_on = on;
             call.update.video |= on;
+        }
+        FromHelper::Sharing { sharing, who } => {
+            report(CallIn::Sharing { sharing, who });
+            return;
+        }
+        FromHelper::VideoStopped { who: Some(who) } if who == wire::SCREEN => {
+            report(CallIn::Sharing {
+                sharing: false,
+                who: None,
+            });
+            return;
         }
         FromHelper::VideoStopped { who: Some(who) } => match call.update.group.as_mut() {
             Some(group) => {
@@ -998,6 +1018,39 @@ mod tests {
             &seen.report(),
         );
         assert_eq!(seen.filed(), [CallOutcome::Answered]);
+    }
+
+    #[test]
+    fn a_shared_screen_reaches_the_window_apart_from_the_tiles() {
+        let seen = Seen::default();
+        let mut live = None;
+        handle_request(true, &mut live, join(12), &seen.send(), &seen.report());
+        let sharing = FromHelper::Sharing {
+            sharing: true,
+            who: Some("8:orgid:b".into()),
+        };
+        apply(&mut live, sharing, "a", &seen.report());
+        show_picture(&mut live, picture(Some(wire::SCREEN)), &seen.report());
+        let stopped = FromHelper::VideoStopped {
+            who: Some(wire::SCREEN.into()),
+        };
+        apply(&mut live, stopped, "a", &seen.report());
+        let reported = seen.reported.borrow();
+        assert!(matches!(
+            reported.as_slice(),
+            [
+                CallIn::Update(_),
+                CallIn::Sharing { sharing: true, who: Some(who) },
+                CallIn::Screen(_),
+                CallIn::Sharing { sharing: false, who: None },
+            ] if who == "8:orgid:b"
+        ));
+        // The screen is no one's tile.
+        assert!(
+            live.as_ref()
+                .and_then(|call| call.update.group.as_ref())
+                .is_some_and(|group| group.participants.is_empty())
+        );
     }
 
     #[test]

@@ -3914,3 +3914,11 @@ msgstr ""
 #: src/backend/worker/teams.rs
 msgid "This meeting has not started. Start it in Teams, then join it here."
 msgstr ""
+
+#: src/ui/call.rs
+msgid "{name} is sharing their screen"
+msgstr ""
+
+#: src/ui/call.rs
+msgid "Shared screen"
+msgstr ""

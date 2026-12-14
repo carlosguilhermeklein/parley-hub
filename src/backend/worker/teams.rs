@@ -681,6 +681,14 @@ impl Worker {
                 from,
             }),
             #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::Sharing { sharing, who }) => {
+                self.emit(Event::CallSharing { sharing, who });
+            }
+            #[cfg(windows)]
+            Incoming::Call(super::teams_calls::CallIn::Screen(picture)) => {
+                self.emit(Event::CallScreen(picture));
+            }
+            #[cfg(windows)]
             Incoming::Call(super::teams_calls::CallIn::NotRunning) => {
                 self.emit(Event::Error(
                     crate::i18n::gettext(

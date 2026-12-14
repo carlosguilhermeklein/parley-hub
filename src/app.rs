@@ -957,6 +957,13 @@ pub struct App {
     /// texture each is drawn through.
     pub call_member_frames: HashMap<String, std::sync::Arc<egui::ColorImage>>,
     pub call_member_textures: HashMap<String, CallTexture>,
+    /// While someone shares their screen on the call: who, when the call
+    /// names them (`Some(None)` when it does not).
+    pub call_sharer: Option<Option<String>>,
+    /// The newest picture of the shared screen, and the texture it is drawn
+    /// through.
+    pub call_screen_frame: Option<std::sync::Arc<egui::ColorImage>>,
+    pub call_screen_texture: Option<CallTexture>,
     /// Whether ZapFast starts at login, when this installation supports it.
     pub start_with_system: Option<bool>,
     /// The read or change of the login item running on its thread.
@@ -1853,6 +1860,9 @@ impl App {
             call_remote_texture: None,
             call_member_frames: HashMap::new(),
             call_member_textures: HashMap::new(),
+            call_sharer: None,
+            call_screen_frame: None,
+            call_screen_texture: None,
             start_with_system: None,
             login_item: Default::default(),
             waker,
@@ -2885,6 +2895,7 @@ impl App {
         self.call_local_texture = None;
         self.call_remote_texture = None;
         self.call_member_textures.clear();
+        self.call_screen_texture = None;
         self.picture_texture = None;
         for staged in self.pending.iter_mut().chain(
             self.accounts
@@ -4149,6 +4160,8 @@ impl App {
                 remote,
                 from,
             } => self.handle_call_video(local, remote, from),
+            Event::CallSharing { sharing, who } => self.handle_call_sharing(sharing, who),
+            Event::CallScreen(picture) => self.handle_call_screen(picture),
             Event::CallLog(entries) => {
                 self.call_log = entries;
                 self.call_log_loaded = true;

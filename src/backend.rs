@@ -1704,6 +1704,14 @@ pub enum Event {
         /// one-to-one call.
         from: Option<String>,
     },
+    /// Someone shares their screen on the call (by id, when the call names
+    /// them), or no one does any more. Teams calls only.
+    CallSharing {
+        sharing: bool,
+        who: Option<String>,
+    },
+    /// The newest picture of the screen shared on the call.
+    CallScreen(Arc<egui::ColorImage>),
     /// Informational toast message.
     Info(String),
     /// A decoded image ready to be written to the clipboard on the interface thread.
